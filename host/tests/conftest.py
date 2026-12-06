@@ -11,6 +11,7 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CORE = ROOT / "firmware" / "lib" / "devcore"
 BUILD = ROOT / "host" / ".build"
+sys.path.insert(0, str(ROOT / "host"))  # make host/*.py importable in tests
 
 
 @pytest.fixture(scope="session")
