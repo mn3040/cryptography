@@ -10,14 +10,17 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 
 #if defined(__AVR__)
 #include <avr/pgmspace.h>
 #define DC_PROGMEM PROGMEM
 #define DC_READ_U32(p) pgm_read_dword(p)
+#define DC_MEMCPY_P(d, s, n) memcpy_P((d), (s), (n))
 #else
 #define DC_PROGMEM
 #define DC_READ_U32(p) (*(p))
+#define DC_MEMCPY_P(d, s, n) memcpy((d), (s), (n))
 #endif
 
 #endif

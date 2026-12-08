@@ -8,6 +8,9 @@ cd "$(dirname "$0")/.."
 echo "== [1] Unit tests: C core on the host (Unity, ASan+UBSan) =="
 (cd firmware && pio test -e native)
 
+echo "== [1b] Same unit tests as AVR machine code in the simavr ATmega32u4 simulator =="
+(cd firmware && pio test -e avrsim)
+
 echo "== [2] Firmware build for the ATmega32u4 (flash/RAM report) =="
 (cd firmware && pio run -e device | grep -E "RAM:|Flash:")
 

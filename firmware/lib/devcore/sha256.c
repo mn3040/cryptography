@@ -24,7 +24,7 @@ static const uint32_t K[64] DC_PROGMEM = {
 };
 
 /* FIPS 180-4 §5.3.3: initial hash value H(0). */
-static const uint32_t H0[8] = {
+static const uint32_t H0[8] DC_PROGMEM = {
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
 };
 
@@ -66,7 +66,7 @@ static void compress(uint32_t h[8], const uint8_t block[64])
 
 void sha256_init(sha256_ctx *c)
 {
-    memcpy(c->h, H0, sizeof H0);
+    DC_MEMCPY_P(c->h, H0, sizeof H0);
     c->total = 0;
 }
 

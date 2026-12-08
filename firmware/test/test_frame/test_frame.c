@@ -5,6 +5,12 @@
 #include "crc16.h"
 #include "frame.h"
 
+#ifdef __AVR__
+#define FUZZ_BYTES 200000L
+#else
+#define FUZZ_BYTES 2000000L
+#endif
+
 static frame_parser P;
 static uint32_t now;
 
@@ -133,7 +139,7 @@ static void test_random_fuzz_never_breaks_invariants(void)
     uint8_t b;
     long i;
     srand(12345);
-    for (i = 0; i < 2000000; i++) {
+    for (i = 0; i < FUZZ_BYTES; i++) {
         int r = rand();
         /* bias toward interesting bytes so we reach deep states often */
         b = (r & 7) == 0 ? FRAME_SOF : (r & 7) == 1 ? (uint8_t)(r >> 8) % 70 : (uint8_t)(r >> 8);
