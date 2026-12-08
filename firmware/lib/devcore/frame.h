@@ -1,12 +1,12 @@
-/* frame.h - binary framing over the USB CDC byte stream.
+/* frame.h - binary framing over a serial byte stream (UART1 on the device).
  *
  *   +------+------+-----+----------------+---------+
  *   | SOF  | TYPE | LEN | PAYLOAD[LEN]   | CRC16   |   CRC over TYPE, LEN, PAYLOAD
  *   | 0xA5 |  1B  | 1B  | 0..64 bytes    | 2B (BE) |   (CRC-16/CCITT-FALSE)
  *   +------+------+-----+----------------+---------+
  *
- * USB CDC delivers a BYTE STREAM, not messages: one write on the PC can arrive split across
- * several USB packets, or two writes can arrive glued together. Framing restores message
+ * A UART (or USB CDC) delivers a BYTE STREAM, not messages: one write on the PC can arrive
+ * split across several reads, or two writes can arrive glued together. Framing restores message
  * boundaries. SOF lets us find the start, LEN tells us where the end is, the CRC tells us
  * the bytes in between survived, and the inter-byte timeout throws away a frame whose
  * sender died halfway through (so the next frame is not glued onto stale bytes).

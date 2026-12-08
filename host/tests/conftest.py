@@ -13,6 +13,8 @@ CORE = ROOT / "firmware" / "lib" / "devcore"
 BUILD = ROOT / "host" / ".build"
 sys.path.insert(0, str(ROOT / "host"))  # make host/*.py importable in tests
 
+import cartproto as cp  # noqa: E402
+
 
 @pytest.fixture(scope="session")
 def devcore():
@@ -28,3 +30,46 @@ def devcore():
                                 ctypes.c_char_p]
     lib.sha256.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
     return lib
+
+
+COMMIT = ctypes.CFUNCTYPE(ctypes.c_uint8, ctypes.c_void_p, ctypes.c_uint32)
+
+
+class CCart:
+    """One cartridge: a cart_ctx in C memory, plus a fake 'EEPROM' for the commit callback."""
+
+    def __init__(self, lib, key=None, cart_id=cp.DEV_CART_ID, used=0, boot=1):
+        self.lib = lib
+        self.ctx = ctypes.create_string_buffer(lib.cart_ctx_size())
+        self.stored = used
+        self.fail_commit = False
+
+        def commit(_user, new):
+            if self.fail_commit:
+                return 0
+            self.stored = new
+            return 1
+
+        self._cb = COMMIT(commit)   # keep a reference or ctypes frees the trampoline
+        key = key if key is not None else cp.diversify(cp.DEV_MASTER, cart_id)
+        lib.cart_init(self.ctx, key, cart_id, used, boot, self._cb, None)
+        self.log = []               # every (request, response) seen "on the wire"
+
+    def xfer(self, t: int, payload: bytes):
+        rt = ctypes.c_uint8()
+        resp = ctypes.create_string_buffer(64)
+        n = self.lib.cart_handle(self.ctx, t, payload, len(payload), ctypes.byref(rt), resp)
+        out = (rt.value, resp.raw[:n])
+        self.log.append(((t, payload), out))
+        return out
+
+
+@pytest.fixture(scope="session")
+def lib(devcore):
+    devcore.cart_ctx_size.restype = ctypes.c_size_t
+    devcore.cart_init.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p,
+                                  ctypes.c_uint32, ctypes.c_uint32, COMMIT, ctypes.c_void_p]
+    devcore.cart_handle.restype = ctypes.c_uint8
+    devcore.cart_handle.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_char_p,
+                                    ctypes.c_uint8, ctypes.POINTER(ctypes.c_uint8), ctypes.c_char_p]
+    return devcore
