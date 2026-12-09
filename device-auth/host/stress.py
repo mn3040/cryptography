@@ -2,7 +2,7 @@
 """stress.py - 1,000 authenticated print jobs, a reset and an EEPROM audit every 100.
 
     python host/stress.py                                       # simulated cartridge (~2 s)
-    python host/stress.py --target board --uart COM9 --usb COM7  # the board (~6 min)
+    python host/stress.py --target board --uart COM9 --usb COM7  # the board (~8 min)
 
 Starts from a freshly erased cartridge provisioned as CartDev1 (used = 0) and runs full
 print jobs of 1 unit (CHALLENGE -> AUTH -> CONSUME -> CONSUMED, every tag verified) until the

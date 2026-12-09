@@ -16,7 +16,7 @@ shows what each defence is for: four attacks break it, and the real design stops
 | Crypto | SHA-256 and HMAC-SHA-256 written in C; 128-bit nonces and tags; per-cartridge keys |
 | Speed (cycle-accurate simulator) | authenticate 118 ms, record usage 95 ms |
 | Firmware size | 20.8 KB flash, 918 B RAM (including the LED ring and buzzer feedback) |
-| Verified on the board | provisioning, authentication, 100-job runs, all four attacks (below) |
+| Verified on the board | provisioning, authentication, all four attacks, 2,000-message fuzz run, 1,000-job stress run (below) |
 | Tests | Unity on the host (ASan/UBSan) and in simavr, pytest against an independent Python implementation, power cuts at every EEPROM byte, mutation testing, attack suite, 2,000-message frame fuzzer, 1,000-job stress test: all in CI |
 
 | Attack (attacker holds the cartridge) | Insecure baseline | This design |
@@ -256,14 +256,20 @@ AddressSanitizer + UBSan. The parser, the device context and the response buffer
 malloc'd memory there, so one byte past any of them aborts the run. Seeded: the same seed sends
 the same mutations to the board, so a board failure can be replayed on the PC.
 
-| Simulator, seed 1 (CI) | |
-|---|---|
-| Corrupted messages | 2,000 |
-| Got through framing to the cartridge | 701 (467 answered ERROR, 234 PONG/AUTH as the model predicted) |
-| Accepted as CONSUME | 0 (used 110 before and after) |
-| Genuine PING after each message | 2,000 / 2,000 |
-| Parser counters vs. model | equal |
-| ASan / UBSan reports | none |
+| Seed 1 | Simulator (CI) | Board (2026-12-09) |
+|---|---|---|
+| Corrupted messages | 2,000 | 2,000 |
+| Got through framing to the cartridge | 701: 467 ERROR, 234 PONG/AUTH, all as the model predicted | 701: 467 ERROR, 234 PONG/AUTH, all as the model predicted |
+| Accepted as CONSUME | 0 (used 110 before and after) | 0 (used 0 before and after) |
+| Genuine PING after each message | 2,000 / 2,000 | 2,000 / 2,000 |
+| Resets during the run | n/a | none (boot count 2 before and after) |
+| Parser counters vs. model (CRC, LEN, timeout, junk, frames) | equal | equal* |
+| ASan / UBSan reports | none | n/a |
+| Run time | ~1 s | 837 s |
+
+\* The board run reported frames 3,765 against the model's 3,764. The fuzzer did not count its
+own first genuine CHALLENGE on the board (the simulator's snapshot happened to come after it);
+fixed in `fuzz.py`. CRC 563, LEN 456, timeout 300 and junk 36,080 matched exactly.
 
 `scripts/mutation_test.py` also plants 7 bugs for the fuzzer to find (LEN bound off by one,
 LEN never checked, CRC never checked, no timeout, CONSUME tag or length never checked, PONG
@@ -301,8 +307,18 @@ genuine AUTH must report the same `used`. At the end, job 1,001 must be refused 
 RANGE without changing anything. Afterwards the board is erased and provisioned again as
 CartDev1 (used = 0) unless `--keep` is given.
 
-On the simulator (CI) it passes: 1,000 jobs, 10 resets with audit (boot 1 → 11), 1,012
-sessions with 1,012 distinct nonces, job 1,001 refused. It catches a nonce that ignores the
+| | Simulator (CI) | Board (2026-12-09) |
+|---|---|---|
+| Authenticated print jobs | 1,000 / 1,000, counter +1 each | 1,000 / 1,000, counter +1 each |
+| Link timeouts or retries | 0 | 0 |
+| Resets with EEPROM audit | 10, boot 1 → 11, newest MAC-valid record matched every time | 10, boot 1 → 11, newest MAC-valid record matched every time |
+| Cartridge nonces | 1,012 sessions, 1,012 distinct | 1,012 sessions, 1,012 distinct |
+| Job 1,001 on the empty cartridge | refused (ERROR RANGE), used stays 1,000 | refused (ERROR RANGE), used stays 1,000 |
+| Time per job | < 1 ms | min 367, median 413, p99 435, max 469 ms |
+| Total | ~1 s | 471 s |
+
+On the board a print job takes ~410 ms: ~120 ms of HMAC for AUTH, ~95 ms for CONSUMED plus the
+EEPROM commit (~28 byte writes at ~3.4 ms), and the UART and USB latency between them. It catches a nonce that ignores the
 boot count (a repeat after the first reset) and a boot that loads the oldest record instead
 of the newest.
 
@@ -311,8 +327,8 @@ python host/fuzz.py --sanitize                    # simulator, ASan + UBSan (~1 
 python host/stress.py                             # simulator (~1 s)
 # On the board (secure image, provisioned; close any serial monitor on the USB port first;
 # slide the mute switch unless you want ~470 rejection buzzes):
-python host/fuzz.py --target board --uart COM9 --usb COM7 --out fuzz_board.md     # ~10-15 min
-python host/stress.py --target board --uart COM9 --usb COM7 --out stress_board.md # ~6 min, wipes EEPROM
+python host/fuzz.py --target board --uart COM9 --usb COM7 --out fuzz_board.md     # ~14 min
+python host/stress.py --target board --uart COM9 --usb COM7 --out stress_board.md # ~8 min, wipes EEPROM
 ```
 
 With `--usb`, the fuzzer also reads the board's debug line before and after: the boot count
@@ -370,7 +386,7 @@ scripts/           test_all.sh, mutation_test.py
 | M3 | Challenge-response protocol over hardware UART, watchdog, power-on self-test | ✅ verified on the board |
 | M4 | MAC-verified, power-loss-safe EEPROM usage counter; key provisioned into EEPROM | ✅ verified on the board |
 | M5 | Insecure baseline + replay/clone/tamper/rollback attack suite | ✅ verified on the board, pinned in CI |
-| M6 | CI ✅, frame fuzzer (2,000 messages) ✅ and 1,000-job stress test ✅ in simulation and CI; board runs pending; TEST_REPORT.md | in progress |
+| M6 | CI ✅, frame fuzzer (2,000 messages) and 1,000-job stress test ✅ verified on the board; TEST_REPORT.md | in progress |
 | M7 | Logic-analyzer captures, protocol spec, STRIDE threat model, test plan | |
 
 ## Learning log

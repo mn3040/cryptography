@@ -3,7 +3,7 @@
 
     python host/fuzz.py                                  # simulated cartridge (~10 s)
     python host/fuzz.py --sanitize                       # ... with ASan/UBSan in the C core
-    python host/fuzz.py --target board --uart COM9 [--usb COM7]     # ~10-15 min
+    python host/fuzz.py --target board --uart COM9 [--usb COM7]     # ~14 min
 
 Each case takes a genuine request (PING, CHALLENGE, or a CONSUME with a valid tag for a live
 session), corrupts it with one of the mutators below, and sends the raw bytes. The same
@@ -400,12 +400,15 @@ def make_case(seed: int, i: int, printer: cp.Printer, model: RefCart) -> tuple[C
 
 def run(target, n: int, seed: int, deep_every: int, verbose: bool = False) -> tuple[list[Case], dict]:
     printer = cp.Printer(target.xfer)
+    # Parser counters are compared from here on: the simulator's snapshot is taken now, the
+    # board's before run() starts (BoardTarget.__init__). Both come before this first CHALLENGE,
+    # so it is counted like every other genuine frame.
+    stats0 = target.parser_stats() if isinstance(target, SimTarget) else None
     s0 = printer.authenticate()
+    genuine_frames = 1
     used0 = s0.used
     model = RefCart(s0.cart_id, used0, s0.keys)
     ref = RefParser()
-    genuine_frames = 0
-    stats0 = target.parser_stats() if isinstance(target, SimTarget) else None
     cases = []
     t_start = time.monotonic()
     for i in range(n):
