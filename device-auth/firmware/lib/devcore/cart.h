@@ -38,7 +38,20 @@
 extern "C" {
 #endif
 
+/* M5: building with -DDC_INSECURE makes the deliberately broken BASELINE (env device_insecure
+ * and the host's libdevcore_insecure). It exists only so the attack suite (host/attacks.py)
+ * can show each attack working against it and failing against this design. Never ship it.
+ * Baseline flaws, each marked "BASELINE FLAW" where it is compiled in:
+ *   1. the AUTH and CONSUMED tags do not cover the printer nonce -> replay   (cart.c)
+ *   2. the counter records' MAC is never checked                 -> tamper   (nv.c)
+ *   3. every cartridge gets the same global key (factory side)   -> clone    (cartproto.py)
+ *   4. the printer keeps no per-cartridge high-water mark        -> rollback (cartproto.py)
+ * PONG reports version 0 for the baseline, so a test run can tell which image is flashed. */
+#ifdef DC_INSECURE
+#define CART_PROTO_VERSION 0u
+#else
 #define CART_PROTO_VERSION 1u
+#endif
 #define CART_LABEL         "CART-AUTH-v1"
 #define CART_LABEL_LEN     12u
 #define CART_ID_LEN        8u

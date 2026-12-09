@@ -1,0 +1,58 @@
+# device-auth CI: every test level that needs no hardware, on every push and pull request
+# that touches device-auth/. Hardware runs (UART link, avrdude attacks on the board) stay
+# local: see device-auth/README.md.
+name: device-auth
+
+on:
+  push:
+    paths: ["device-auth/**", ".github/workflows/device-auth.yml"]
+  pull_request:
+    paths: ["device-auth/**", ".github/workflows/device-auth.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: device-auth
+
+jobs:
+  tests:
+    name: Unity (ASan/UBSan + simavr), firmware builds, pytest, attack suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: device-auth/host/requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('device-auth/firmware/platformio.ini') }}
+      - run: pip install platformio pytest -r host/requirements.txt
+      - run: bash scripts/test_all.sh
+      - name: Attack results table
+        if: always()
+        run: |
+          python3 host/attacks.py --out attack_results.md || true
+          cat attack_results.md >> "$GITHUB_STEP_SUMMARY"
+
+  mutation:
+    name: Mutation testing (every planted bug must be caught)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('device-auth/firmware/platformio.ini') }}
+      - run: pip install platformio
+      - run: python3 scripts/mutation_test.py

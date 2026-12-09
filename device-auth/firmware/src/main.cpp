@@ -99,6 +99,9 @@ static void debug_status()
     static uint32_t last;
     if (!Serial || Serial.availableForWrite() < 60 || millis() - last < 3000) return;
     last = millis();
+#ifdef DC_INSECURE
+    Serial.print(F("INSECURE-BASELINE "));
+#endif
     Serial.print(F("selftest=")); Serial.print(kat_ok ? F("PASS") : F("FAIL"));
     Serial.print(F(" state="));   Serial.print(dev.state);
     Serial.print(F(" boot="));    Serial.print(dev_boot_count(&dev));

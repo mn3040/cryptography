@@ -35,8 +35,12 @@ The work demonstrates practical implementations of classical and modern cryptogr
 - SHA-256 / HMAC written from scratch in C, checked against FIPS 180-4 / RFC 4231 vectors
 - Key diversification and purpose keys (NIST SP 800-108r1), domain separation, nonces
 - MAC-verified, power-loss-safe usage counter in EEPROM
+- Runs on real hardware (Circuit Playground Classic, over a UART link through a CP2102 adapter)
+- Attack suite: replay, clone, tamper and rollback attacks that break a deliberately insecure
+  baseline build and are blocked (or, for rollback, detected) by the real design
 - Tested on the host, in a cycle-accurate AVR simulator, by mutation testing, and against an
-  independent Python implementation. See [`device-auth/README.md`](device-auth/README.md).
+  independent Python implementation, in GitHub Actions CI.
+  See [`device-auth/README.md`](device-auth/README.md).
 
 ---
 
@@ -45,6 +49,8 @@ The work demonstrates practical implementations of classical and modern cryptogr
 - **Python** — algorithm implementation  
 - **Jupyter Notebook** — interactive computation and visualization  
 - **C / PlatformIO / simavr** — embedded implementation (`device-auth/`)  
+- **Unity / pytest / GitHub Actions** — unit, simulator, attack and mutation tests in CI  
+- **avrdude** — EEPROM dump and restore for the hardware attacks  
 
 ---
 
@@ -53,6 +59,8 @@ The work demonstrates practical implementations of classical and modern cryptogr
 - Gained hands-on experience with number-theoretic algorithms  
 - Computed point groups, orders, and curve operations  
 - Used computational tools for algebraic structures in cryptography  
+- Built and attacked an authentication protocol on real hardware: replay, cloning, EEPROM
+  tampering and rollback against an insecure baseline, and what stops each one  
 
 ---
 

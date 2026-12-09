@@ -98,6 +98,9 @@ static uint8_t read_record(const nv_store *s, uint8_t slot, uint32_t *seq, uint3
     if (*seq == 0 || *seq % NV_SLOTS != slot) return 0;   /* cheap reject before the MAC */
     *used = dc_load_be32(got + 4);
     *boot = dc_load_be32(got + 8);
+#ifdef DC_INSECURE
+    return 1;   /* BASELINE FLAW 2: tag never checked, so `used` can be edited in a dump */
+#endif
     make_record(&s->k, slot, *seq, *used, *boot, exp);
     ok = dc_ct_equal(got + 12, exp + 12, NV_REC_TAG_LEN);
     return ok;

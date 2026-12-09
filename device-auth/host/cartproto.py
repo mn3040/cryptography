@@ -57,6 +57,11 @@ def diversify(master: bytes, cart_id: bytes) -> bytes:
     return _h(master, DIV_LABEL, cart_id)
 
 
+def global_key(master: bytes) -> bytes:
+    """BASELINE FLAW 3 (M5): the one key every baseline cartridge gets. No cart_id in it."""
+    return _h(master, b"CART-GLOBAL-v0")
+
+
 @dataclass(frozen=True)
 class Keys:
     auth: bytes
@@ -97,6 +102,12 @@ class AuthFailed(Exception):
     """The cartridge's tag did not verify: not genuine (or tampered in transit)."""
 
 
+class RollbackDetected(Exception):
+    """A genuine cartridge reported less usage than this printer has already seen for it:
+    its EEPROM was restored from an older image (or it is a clone of a cartridge this printer
+    knows). The cartridge cannot detect this itself; see README "Known limits"."""
+
+
 class LinkTimeout(Exception):
     """No valid response frame arrived in time (cable, noise, or a reset cartridge)."""
 
@@ -111,9 +122,36 @@ class Session:
 
 
 class Printer:
-    def __init__(self, xfer: Xfer, master: bytes = DEV_MASTER):
+    """The verifier.
+
+    ledger: per-cartridge high-water mark {cart_id: highest `used` ever seen}. Pass a dict (it
+        is updated in place, so the caller can persist it) to refuse a cartridge whose counter
+        went backwards: the printer-side mitigation for EEPROM rollback. None: no check.
+    baseline: talk to the deliberately INSECURE baseline build (M5, cart.h DC_INSECURE): one
+        global key for every cartridge (no diversification) and an AUTH tag without Np.
+    """
+
+    def __init__(self, xfer: Xfer, master: bytes = DEV_MASTER, *, ledger: dict | None = None,
+                 baseline: bool = False):
         self.xfer = xfer
         self.master = master
+        self.ledger = ledger
+        self.baseline = baseline
+
+    def cart_key(self, cart_id: bytes) -> bytes:
+        """The key a genuine cartridge with this cart_id was provisioned with."""
+        if self.baseline:
+            return global_key(self.master)   # BASELINE FLAW 3: one key for the whole line
+        return diversify(self.master, cart_id)
+
+    def _check_ledger(self, cart_id: bytes, used: int) -> None:
+        if self.ledger is None:
+            return
+        seen = self.ledger.get(cart_id.hex(), 0)
+        if used < seen:
+            raise RollbackDetected(f"cart {cart_id.hex()} reports used={used}, "
+                                   f"but this printer already saw used={seen}")
+        self.ledger[cart_id.hex()] = used
 
     def _call(self, t: int, payload: bytes, expect: int, length: int) -> bytes:
         rt, rp = self.xfer(t, payload)
@@ -140,12 +178,14 @@ class Printer:
         np = secrets.token_bytes(NONCE_LEN) if np is None else np   # fresh, unpredictable
         rp = self._call(T_CHALLENGE, np, T_AUTH, ID_LEN + 4 + NONCE_LEN + TAG_LEN)
         cart_id, used_b, nk, t1 = rp[:8], rp[8:12], rp[12:28], rp[28:]
-        keys = Keys.from_cart_key(diversify(self.master, cart_id))
-        if not hmac.compare_digest(t1, tag(keys.auth, 1, np, cart_id, used_b, nk)):
+        keys = Keys.from_cart_key(self.cart_key(cart_id))
+        bound = () if self.baseline else (np,)      # BASELINE FLAW 1 (mirror of cart.c)
+        if not hmac.compare_digest(t1, tag(keys.auth, 1, *bound, cart_id, used_b, nk)):
             raise AuthFailed("AUTH tag mismatch")
         used = struct.unpack(">I", used_b)[0]
         if used > CAPACITY:
             raise ProtocolError(f"used={used} exceeds capacity")
+        self._check_ledger(cart_id, used)
         return Session(cart_id, used, np, nk, keys)
 
     @staticmethod
@@ -158,11 +198,13 @@ class Printer:
         The session is single use, win or lose: authenticate() again for the next one."""
         rp = self._call(T_CONSUME, self.consume_request(s, delta), T_CONSUMED, 4 + TAG_LEN)
         used_b, t3 = rp[:4], rp[4:]
-        if not hmac.compare_digest(t3, tag(s.keys.auth, 3, s.np, s.cart_id, used_b)):
+        bound = () if self.baseline else (s.np,)    # BASELINE FLAW 1 (mirror of cart.c)
+        if not hmac.compare_digest(t3, tag(s.keys.auth, 3, *bound, s.cart_id, used_b)):
             raise AuthFailed("CONSUMED tag mismatch")
         new = struct.unpack(">I", used_b)[0]
         if new != s.used + delta:
             raise ProtocolError(f"counter moved {s.used} -> {new}, expected +{delta}")
+        self._check_ledger(s.cart_id, new)
         return new
 
     def print_job(self, delta: int, attempts: int = 3) -> int:
