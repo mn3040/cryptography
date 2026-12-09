@@ -25,6 +25,7 @@ What each attack tries, and the flaw it needs in the baseline (cart.h, DC_INSECU
 from __future__ import annotations
 
 import argparse
+import secrets
 import pathlib
 import struct
 import subprocess
@@ -194,13 +195,24 @@ def set_used_everywhere(image: bytes, used: int) -> bytes:
     return bytes(img)
 
 
-def emulator(lib, cart_id: bytes, key: bytes) -> coresim.CDevice:
-    """The attacker's own cartridge: the same firmware logic on hardware they control,
-    provisioned with whatever identity they like. Here: the C core on the PC."""
-    d = coresim.CDevice(lib)
-    cp.Printer(d.xfer).provision(cart_id, key)
-    d.boot()
-    return d
+class Emulator:
+    """The attacker's own cartridge, written from the protocol spec (cart.h) in plain Python:
+    it answers CHALLENGE with whatever identity, key and counter the attacker chose. Needs no
+    C compiler, so the board run works on any PC."""
+
+    def __init__(self, cart_id: bytes, key: bytes, used: int = 0, baseline: bool = False):
+        self.cart_id, self.used, self.baseline = cart_id, used, baseline
+        self.k_auth = cp.Keys.from_cart_key(key).auth
+
+    def xfer(self, t: int, payload: bytes):
+        if t == cp.T_PING:
+            return cp.T_PONG, bytes([0 if self.baseline else cp.VERSION]) + self.cart_id
+        if t == cp.T_CHALLENGE and len(payload) == cp.NONCE_LEN:
+            used_b, nk = struct.pack(">I", self.used), secrets.token_bytes(cp.NONCE_LEN)
+            bound = () if self.baseline else (payload,)
+            t1 = cp.tag(self.k_auth, 1, *bound, self.cart_id, used_b, nk)
+            return cp.T_AUTH, self.cart_id + used_b + nk + t1
+        return cp.T_ERROR, bytes([cp.E_UNKNOWN])
 
 
 # ---- the attacks ----------------------------------------------------------------------
@@ -241,9 +253,8 @@ def attack_clone(target) -> list[Result]:
     p = setup(target, used=300)
     image = target.read_eeprom()
     stolen_id, stolen_key = image[ID_ADDR_CART], image[ID_ADDR_KEY]
-    lib = coresim.load_core(insecure=(target.profile == BASELINE))
 
-    clone = emulator(lib, b"CLONE001", stolen_key)
+    clone = Emulator(b"CLONE001", stolen_key, baseline=p.baseline)
     try:
         s = cp.Printer(clone.xfer, baseline=p.baseline, ledger=p.ledger).authenticate()
         return [Result("clone", target.profile, BROKEN,
@@ -252,7 +263,7 @@ def attack_clone(target) -> list[Result]:
     except cp.AuthFailed:
         pass
 
-    twin = emulator(lib, stolen_id, stolen_key)            # same identity, counter back to 0
+    twin = Emulator(stolen_id, stolen_key, baseline=p.baseline)   # same identity, used = 0
     try:
         cp.Printer(twin.xfer, baseline=p.baseline, ledger=p.ledger).authenticate()
         return [Result("clone", target.profile, BROKEN,

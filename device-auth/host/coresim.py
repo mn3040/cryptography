@@ -49,7 +49,8 @@ def load_core(insecure: bool = False) -> ctypes.CDLL:
     so = BUILD / (f"{name}.dll" if sys.platform == "win32" else f"lib{name}.so")
     srcs = sorted(str(p) for p in CORE.glob("*.c"))
     flags = ["-DDC_INSECURE"] if insecure else []
-    subprocess.run([cc, "-shared", "-fPIC", "-O2", "-Wall", *flags, "-o", str(so), *srcs], check=True)
+    pic = [] if sys.platform == "win32" else ["-fPIC"]   # not a thing for Windows DLLs
+    subprocess.run([cc, "-shared", *pic, "-O2", "-Wall", *flags, "-o", str(so), *srcs], check=True)
     lib = ctypes.CDLL(str(so))
 
     lib.hmac_sha256.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
