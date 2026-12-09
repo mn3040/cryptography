@@ -25,6 +25,7 @@ What each attack tries, and the flaw it needs in the baseline (cart.h, DC_INSECU
 from __future__ import annotations
 
 import argparse
+import secrets
 import pathlib
 import struct
 import subprocess
@@ -40,6 +41,36 @@ BASELINE, SECURE = "baseline", "secure"
 BROKEN, BLOCKED, DETECTED = "BROKEN", "BLOCKED", "DETECTED"
 ID_ADDR_KEY = slice(12, 44)          # nv.h identity block: magic(4) | cart_id(8) | key(32) | crc
 ID_ADDR_CART = slice(4, 12)
+
+
+# ---- progress output ----------------------------------------------------------------
+# 0: quiet (pytest), 1: each step of each attack (the CLI default), 2: also every frame.
+VERBOSE = 0
+FRAME_NAMES = {cp.T_PING: "PING", cp.T_PONG: "PONG", cp.T_CHALLENGE: "CHALLENGE",
+               cp.T_AUTH: "AUTH", cp.T_CONSUME: "CONSUME", cp.T_CONSUMED: "CONSUMED",
+               cp.T_PROVISION: "PROVISION", cp.T_PROVISIONED: "PROVISIONED", cp.T_ERROR: "ERROR"}
+
+
+def log(msg: str, level: int = 1) -> None:
+    if VERBOSE >= level:
+        print(msg, flush=True)
+
+
+def trace(who: str, t: int, payload: bytes, r) -> None:
+    """One request/response pair on the wire (VERBOSE 2)."""
+    if VERBOSE < 2:
+        return
+    rt, rp = r
+    ans = f"ERROR {cp.ERR_NAMES.get(rp[0], '?')}" if rt == cp.T_ERROR and rp else \
+        f"{FRAME_NAMES.get(rt, hex(rt))} ({len(rp)} B)"
+    if rt == cp.T_AUTH:
+        ans += f" used={struct.unpack('>I', rp[8:12])[0]}"
+    elif rt == cp.T_CONSUMED:
+        ans += f" used={struct.unpack('>I', rp[:4])[0]}"
+    req = FRAME_NAMES.get(t, hex(t))
+    if t == cp.T_PROVISION:
+        payload = payload[:8]                 # never print the key
+    print(f"        {who:>8} <- {req} {payload.hex()[:32]}  ->  {ans}", flush=True)
 
 
 @dataclass
@@ -63,17 +94,23 @@ class SimTarget:
         self.dev = coresim.CDevice(self.lib)
 
     def xfer(self, t: int, payload: bytes):
-        return self.dev.xfer(t, payload)
+        r = self.dev.xfer(t, payload)
+        trace("cart", t, payload, r)
+        return r
 
     def fresh(self, cart_id: bytes, key: bytes) -> None:
+        log(f"    erase EEPROM, provision {cart_id.decode()} "
+            f"({'global' if self.profile == BASELINE else 'diversified'} key)")
         self.dev = coresim.CDevice(self.lib)
         cp.Printer(self.xfer).provision(cart_id, key)
         self.dev.boot()                                   # firmware resets after PROVISIONED
 
     def read_eeprom(self) -> bytes:
+        log("    read EEPROM (1 KB)")
         return bytes(self.dev.ee.mem)
 
     def write_eeprom(self, image: bytes) -> None:
+        log("    write EEPROM (1 KB), cartridge reboots")
         self.dev.ee.mem[:] = image
         self.dev.boot()                                   # the board restarts after avrdude
 
@@ -92,13 +129,20 @@ class BoardTarget:
         self.avrdude, self.avrdude_conf = find_avrdude(avrdude)
 
     def xfer(self, t: int, payload: bytes):
-        return self.link.xfer(t, payload)
+        r = self.link.xfer(t, payload)
+        trace("board", t, payload, r)
+        return r
 
     def fresh(self, cart_id: bytes, key: bytes) -> None:
+        log(f"    erase EEPROM, provision {cart_id.decode()} "
+            f"({'global' if self.profile == BASELINE else 'diversified'} key)")
         self.write_eeprom(b"\xff" * coresim.EE_SIZE)      # erase: the board boots unprovisioned
         cp.Printer(self.xfer).provision(cart_id, key)
-        time.sleep(2.5)                                   # watchdog reset + boot
+        log("    provisioned; waiting for the board to reset (green spiral)")
+        time.sleep(3.0)                                   # goodbye animation, reset, boot
         version, _ = cp.Printer(self.xfer).ping()
+        log(f"    PING: firmware reports version {version} "
+            f"({'insecure baseline' if version == 0 else 'secure design'})")
         want = 0 if self.profile == BASELINE else cp.VERSION
         if version != want:
             raise SystemExit(f"the board runs the {'baseline' if version == 0 else 'secure'} "
@@ -106,21 +150,27 @@ class BoardTarget:
                              f"{'device_insecure' if self.profile == BASELINE else 'device'} first")
 
     def _avrdude(self, op: str, path: pathlib.Path) -> None:
+        log(f"    reset board into bootloader via {self.usb} ...")
         port = enter_bootloader(self.usb)
+        log(f"    bootloader on {port}; avrdude {'reading' if op == 'r' else 'writing'} EEPROM ...")
+        t0 = time.monotonic()
         cmd = [self.avrdude, "-C", self.avrdude_conf, "-p", "atmega32u4", "-c", "avr109",
                "-P", port, "-b", "57600", "-q", "-q", "-U", f"eeprom:{op}:{path}:r"]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(f"avrdude failed:\n{r.stderr}")
+        log(f"    avrdude done ({time.monotonic() - t0:.1f} s); board restarting (comet)")
         time.sleep(2.5)            # avrdude leaves the bootloader; the app boots (~0.6 s HMAC)
 
     def read_eeprom(self) -> bytes:
+        log("    read EEPROM (1 KB) through the bootloader")
         with tempfile.TemporaryDirectory() as d:
             f = pathlib.Path(d) / "ee.bin"
             self._avrdude("r", f)
             return f.read_bytes().ljust(coresim.EE_SIZE, b"\xff")
 
     def write_eeprom(self, image: bytes) -> None:
+        log("    write EEPROM (1 KB) through the bootloader")
         with tempfile.TemporaryDirectory() as d:
             f = pathlib.Path(d) / "ee.bin"
             f.write_bytes(image)
@@ -180,6 +230,7 @@ def setup(target, used: int = 0) -> cp.Printer:
     target.fresh(cp.DEV_CART_ID, cart_key(target, cp.DEV_CART_ID))
     p = printer(target)
     if used:
+        log(f"    genuine print job: {used} units")
         p.print_job(used)
     return p
 
@@ -194,13 +245,27 @@ def set_used_everywhere(image: bytes, used: int) -> bytes:
     return bytes(img)
 
 
-def emulator(lib, cart_id: bytes, key: bytes) -> coresim.CDevice:
-    """The attacker's own cartridge: the same firmware logic on hardware they control,
-    provisioned with whatever identity they like. Here: the C core on the PC."""
-    d = coresim.CDevice(lib)
-    cp.Printer(d.xfer).provision(cart_id, key)
-    d.boot()
-    return d
+class Emulator:
+    """The attacker's own cartridge, written from the protocol spec (cart.h) in plain Python:
+    it answers CHALLENGE with whatever identity, key and counter the attacker chose. Needs no
+    C compiler, so the board run works on any PC."""
+
+    def __init__(self, cart_id: bytes, key: bytes, used: int = 0, baseline: bool = False):
+        self.cart_id, self.used, self.baseline = cart_id, used, baseline
+        self.k_auth = cp.Keys.from_cart_key(key).auth
+
+    def xfer(self, t: int, payload: bytes):
+        if t == cp.T_PING:
+            r = (cp.T_PONG, bytes([0 if self.baseline else cp.VERSION]) + self.cart_id)
+        elif t == cp.T_CHALLENGE and len(payload) == cp.NONCE_LEN:
+            used_b, nk = struct.pack(">I", self.used), secrets.token_bytes(cp.NONCE_LEN)
+            bound = () if self.baseline else (payload,)
+            t1 = cp.tag(self.k_auth, 1, *bound, self.cart_id, used_b, nk)
+            r = (cp.T_AUTH, self.cart_id + used_b + nk + t1)
+        else:
+            r = (cp.T_ERROR, bytes([cp.E_UNKNOWN]))
+        trace("emulator", t, payload, r)
+        return r
 
 
 # ---- the attacks ----------------------------------------------------------------------
@@ -210,23 +275,34 @@ def attack_replay(target) -> list[Result]:
     to the same printer again and again. Success = the printer prints with a cartridge whose
     real counter never moves."""
     setup(target, used=100)
-    log = []
+    log_ = []
 
     def tap(t, payload):
         r = target.xfer(t, payload)
-        log.append((t, r))
+        log_.append((t, r))
         return r
 
     victim = printer(target, xfer=tap)
+    log("    record one genuine print job (10 units) off the wire")
     victim.print_job(10)                                   # the genuine job, recorded
-    recorded = {t: r for t, r in log}
-    victim.xfer = lambda t, payload: recorded[t]           # cartridge swapped for the emulator
+    recorded = {t: r for t, r in log_}
+    log(f"    recorded {len(log_)} replies: " + ", ".join(FRAME_NAMES[r[0]] for _, r in log_))
+
+    def replayer(t, payload):
+        r = recorded[t]
+        trace("replayer", t, payload, r)
+        return r
+
+    victim.xfer = replayer                                 # cartridge swapped for the emulator
+    log("    swap the cartridge for an emulator that replays the recording")
     jobs = 0
     try:
-        for _ in range(5):
+        for i in range(5):
             victim.print_job(10)
             jobs += 1
+            log(f"    replayed job {i + 1}: printer ACCEPTED it and printed")
     except cp.AuthFailed as e:
+        log(f"    replayed job {jobs + 1}: printer REJECTED it ({e})")
         return [Result("replay", target.profile, BLOCKED,
                        f"replayed AUTH rejected ({e}): the tag covers the printer's fresh nonce")]
     return [Result("replay", target.profile, BROKEN,
@@ -239,20 +315,23 @@ def attack_clone(target) -> list[Result]:
     cartridges with it: first a brand-new cart_id (a full cartridge), then a copy of the
     victim's own cart_id with a fresh counter."""
     p = setup(target, used=300)
+    log("    attacker dumps the victim cartridge's EEPROM")
     image = target.read_eeprom()
     stolen_id, stolen_key = image[ID_ADDR_CART], image[ID_ADDR_KEY]
-    lib = coresim.load_core(insecure=(target.profile == BASELINE))
+    log(f"    stolen: cart_id {stolen_id.decode(errors='replace')}, key {stolen_key[:4].hex()}...")
 
-    clone = emulator(lib, b"CLONE001", stolen_key)
+    log("    emulator 1: brand-new cart_id CLONE001, stolen key, used=0")
+    clone = Emulator(b"CLONE001", stolen_key, baseline=p.baseline)
     try:
         s = cp.Printer(clone.xfer, baseline=p.baseline, ledger=p.ledger).authenticate()
         return [Result("clone", target.profile, BROKEN,
                        f"new cart_id {s.cart_id.decode()} built from one stolen key accepted "
                        f"as genuine with used={s.used}: every cartridge in the line is cloneable")]
-    except cp.AuthFailed:
-        pass
+    except cp.AuthFailed as e:
+        log(f"    printer REJECTED CLONE001 ({e})")
 
-    twin = emulator(lib, stolen_id, stolen_key)            # same identity, counter back to 0
+    log(f"    emulator 2: the victim's own cart_id {stolen_id.decode(errors='replace')}, used=0")
+    twin = Emulator(stolen_id, stolen_key, baseline=p.baseline)   # same identity, used = 0
     try:
         cp.Printer(twin.xfer, baseline=p.baseline, ledger=p.ledger).authenticate()
         return [Result("clone", target.profile, BROKEN,
@@ -273,21 +352,28 @@ def attack_tamper(target) -> list[Result]:
     falls back to it: that is a rollback, see attack_rollback.) The printer here keeps no
     ledger, so the result is the cartridge's own defence."""
     p = setup(target)
+    log("    use the cartridge: 10 print jobs x 64 units (used=640, counter ring wraps)")
     for _ in range(10):
         p.print_job(64)                                    # used = 640, ring wrapped
     p.ledger = None
+    log("    printer ledger OFF: this tests the cartridge's own defence")
     original = target.read_eeprom()
+    log("    hex-edit: used=0 in all 8 counter records (tags left as they are)")
     target.write_eeprom(set_used_everywhere(original, 0))
     try:
+        log("    printer authenticates the edited cartridge")
         s = p.authenticate()
+        log(f"    cartridge answered: GENUINE, used={s.used}")
         outcome = (BROKEN, f"cartridge refilled from used=640 to used={s.used}") if s.used < 640 \
             else (BLOCKED, f"edit ignored, used={s.used}")
     except cp.CartError as e:
+        log(f"    cartridge answered: {e}")
         outcome = (BLOCKED, f"no counter record verifies: device refuses to work ({e}); "
                             "fail closed, an edited counter is never a refill")
     except cp.RollbackDetected as e:
         outcome = (DETECTED, f"printer ledger: {e}")
     finally:
+        log("    restore the original EEPROM image")
         target.write_eeprom(original)
     return [Result("tamper", target.profile, *outcome)]
 
@@ -300,10 +386,15 @@ def attack_rollback(target) -> list[Result]:
     for with_ledger in ([True, False] if target.profile == SECURE else [False]):
         setup(target)
         p = printer(target, ledger=with_ledger)
+        log(f"    printer ledger {'ON' if p.ledger is not None else 'OFF'}")
+        log("    print 200 units, then image the EEPROM (snapshot at used=200)")
         p.print_job(200)
         snapshot = target.read_eeprom()                    # used = 200
+        log("    print 700 more units (used=900, nearly empty)")
         p.print_job(700)                                   # used = 900, nearly empty
+        log("    write the old snapshot back")
         target.write_eeprom(snapshot)
+        log("    printer authenticates the rolled-back cartridge")
         label = "rollback" if with_ledger or target.profile == BASELINE else "rollback (no ledger)"
         try:
             s = p.authenticate()
@@ -325,7 +416,10 @@ ATTACKS = {"replay": attack_replay, "clone": attack_clone, "tamper": attack_tamp
 def run(target, names=tuple(ATTACKS)) -> list[Result]:
     results = []
     for n in names:
-        results += ATTACKS[n](target)
+        log(f"\n== {n} vs the {target.profile} build ({target.name}) ==")
+        for r in ATTACKS[n](target):
+            log(f"  => {r.attack}: {r.outcome}. {r.evidence}")
+            results.append(r)
     return results
 
 
@@ -344,7 +438,11 @@ def main() -> int:
     ap.add_argument("--avrdude", help="path to avrdude (default: PlatformIO's)")
     ap.add_argument("--only", nargs="+", choices=list(ATTACKS), default=list(ATTACKS))
     ap.add_argument("--out", help="also write the results table (markdown) to this file")
+    ap.add_argument("-v", "--verbose", action="store_true", help="also show every frame on the wire")
+    ap.add_argument("-q", "--quiet", action="store_true", help="only print the results table")
     a = ap.parse_args()
+    global VERBOSE
+    VERBOSE = 0 if a.quiet else 2 if a.verbose else 1
 
     profiles = [BASELINE, SECURE] if a.profile == "both" else [a.profile]
     if a.target == "board" and (len(profiles) != 1 or not (a.uart and a.usb)):
@@ -354,6 +452,7 @@ def main() -> int:
         t = SimTarget(prof) if a.target == "sim" else BoardTarget(prof, a.uart, a.usb, a.avrdude)
         results += run(t, a.only)
     md = table(results)
+    log("\n== results ==")
     print(md)
     if a.out:
         pathlib.Path(a.out).write_text(f"Target: {a.target}\n\n{md}\n")

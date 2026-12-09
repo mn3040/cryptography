@@ -55,7 +55,7 @@ def main() -> int:
                 return 1
             p.provision(cid, p.cart_key(cid))
             print(f"PROVISIONED cart_id={cid.hex()} ({a.cart_id}); the board is resetting")
-            time.sleep(2.0)                    # watchdog reset + ~0.6 s boot
+            time.sleep(3.0)                    # 0.7 s goodbye animation, reset, ~0.6 s boot
             s = p.authenticate()
             print(f"GENUINE cart_id={s.cart_id.hex()} used={s.used}/{cp.CAPACITY}")
         elif a.cmd == "ping":
