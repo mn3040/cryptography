@@ -3,7 +3,7 @@
 
     python host/fuzz.py                                  # simulated cartridge (~10 s)
     python host/fuzz.py --sanitize                       # ... with ASan/UBSan in the C core
-    python host/fuzz.py --target board --uart COM9 [--usb COM7]     # ~10-15 min
+    python host/fuzz.py --target board --uart COM9 [--usb COM7]     # ~14 min
 
 Each case takes a genuine request (PING, CHALLENGE, or a CONSUME with a valid tag for a live
 session), corrupts it with one of the mutators below, and sends the raw bytes. The same
@@ -364,6 +364,23 @@ def read_status(usb_port: str, timeout: float = 8.0) -> dict:
 
 # ---- the run ----------------------------------------------------------------------------
 
+GENUINE_ERRORS = (cp.LinkTimeout, cp.CartError, cp.ProtocolError, cp.AuthFailed)
+
+
+def recover(printer: cp.Printer, model: RefCart, seconds: float = 6.0) -> str:
+    """After a genuine request went unanswered: PING until the cartridge answers again.
+    Says how long it took. About 1.5 s or more looks like a reset (watchdog), not line noise."""
+    model.session, model.genuine_consume = False, None
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < seconds:
+        try:
+            printer.ping()
+            return f"answered PING again after {time.monotonic() - t0:.1f} s"
+        except GENUINE_ERRORS:
+            time.sleep(0.2)
+    return f"did not come back within {seconds:.0f} s"
+
+
 def make_case(seed: int, i: int, printer: cp.Printer, model: RefCart) -> tuple[Case, random.Random]:
     rng = random.Random(f"device-auth-fuzz:{seed}:{i}")
     base = rng.choices([b for b, _ in BASES], [w for _, w in BASES])[0]
@@ -383,15 +400,37 @@ def make_case(seed: int, i: int, printer: cp.Printer, model: RefCart) -> tuple[C
 
 def run(target, n: int, seed: int, deep_every: int, verbose: bool = False) -> tuple[list[Case], dict]:
     printer = cp.Printer(target.xfer)
+    # Parser counters are compared from here on: the simulator's snapshot is taken now, the
+    # board's before run() starts (BoardTarget.__init__). Both come before this first CHALLENGE,
+    # so it is counted like every other genuine frame.
+    stats0 = target.parser_stats() if isinstance(target, SimTarget) else None
     s0 = printer.authenticate()
+    genuine_frames = 1
     used0 = s0.used
     model = RefCart(s0.cart_id, used0, s0.keys)
     ref = RefParser()
-    genuine_frames = 0
-    stats0 = target.parser_stats() if isinstance(target, SimTarget) else None
     cases = []
+    t_start = time.monotonic()
     for i in range(n):
-        case, _ = make_case(seed, i, printer, model)
+        if i and i % 100 == 0 and not verbose:
+            fails = sum(bool(c.problem) for c in cases)
+            print(f"  {i:4d}/{n} cases, {fails} failure(s), {time.monotonic() - t_start:.0f} s",
+                  flush=True)
+        try:
+            case, _ = make_case(seed, i, printer, model)
+        except GENUINE_ERRORS as e:
+            # The genuine CHALLENGE that sets up a CONSUME case went unanswered: the problem is
+            # in what happened BEFORE this case. Record it, see whether the cartridge comes
+            # back, and go on (or stop, if it is gone).
+            case = Case(i, "consume", "-", [], problem=f"genuine CHALLENGE (setup) failed: {e}; "
+                        + recover(printer, model))
+            cases.append(case)
+            print(f"[FAIL] #{i:4d} {case.problem}\n        previous case: "
+                  + (f"#{cases[-2].i} {cases[-2].base} {cases[-2].mutator} "
+                     f"{' | '.join(c.hex() for c in cases[-2].chunks)[:100]}" if len(cases) > 1 else "none"))
+            if "did not come back" in case.problem:
+                break
+            continue
         if case.base == "consume":
             genuine_frames += 1
         # model: what the parser makes of the bytes, and what the cartridge says to each frame
@@ -428,8 +467,9 @@ def run(target, n: int, seed: int, deep_every: int, verbose: bool = False) -> tu
                 model.session, model.genuine_consume = True, None
                 if s.used != used0:
                     case.problem = case.problem or f"counter moved: used={s.used}, was {used0}"
-        except (cp.LinkTimeout, cp.CartError, cp.ProtocolError, cp.AuthFailed) as e:
-            case.problem = case.problem or f"genuine request failed after the case: {e}"
+        except GENUINE_ERRORS as e:
+            case.problem = case.problem or (f"genuine request failed after the case: {e}; "
+                                            + recover(printer, model))
         cases.append(case)
         if verbose or case.problem:
             tag = "FAIL" if case.problem else "ok  "
