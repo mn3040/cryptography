@@ -1,0 +1,90 @@
+{
+  "inputs": {
+    "master": "6465762d6f6e6c792d6d61737465722d6b65792d646f2d6e6f742d73686970",
+    "cart_id": "4361727444657631",
+    "cart_id_ascii": "CartDev1",
+    "np": "000102030405060708090a0b0c0d0e0f",
+    "delta": 1
+  },
+  "keys": {
+    "k_cart": "91827743a486a97d0e2be3e6a55b0f19dcca612b015093605de716b8ea29962d",
+    "k_auth": "f7ef9f66a7ab18b96816432617f3583fd68aad31a61b50478dc39459c1b67528",
+    "k_write": "33e38680a0600f3b920e5f563994193c854663bfc3c1deecf81c157d9cb7ce92",
+    "k_nonce": "a58d35a131008787fa04c2b33544cc2c047a2c9fefc9dec2715ee194901fe23d",
+    "k_store": "9da6d300f84d07d4d6da07948a3c75d1fc5d7ffc9e2421b2f0b514fb4858ab1e"
+  },
+  "nonces": {
+    "nk_boot1_seq0": "ffffb77f496113520d18e1b3e8acd0ed",
+    "nk_boot1_seq1": "89f367e7b1f1379224d6f1f7101a66a7"
+  },
+  "tags": {
+    "tag1_auth": "fb1ede41a0a6ac1ecbd4f789b4f88f4f",
+    "tag2_consume": "4bf6517340aef486033e57601abc2ffc",
+    "tag3_consumed": "00081b770ff49501c384c0f983025e6d"
+  },
+  "crc16": {
+    "input": "313233343536373839",
+    "check": "29b1"
+  },
+  "transcript": [
+    {
+      "step": "provision",
+      "what": "PROVISION",
+      "request": "a50328436172744465763191827743a486a97d0e2be3e6a55b0f19dcca612b015093605de716b8ea29962dbe1d",
+      "response": "a583084361727444657631a2c4"
+    },
+    {
+      "step": "ping",
+      "what": "PING",
+      "request": "a500001d0f",
+      "response": "a58009014361727444657631ac71"
+    },
+    {
+      "step": "challenge",
+      "what": "CHALLENGE",
+      "request": "a50110000102030405060708090a0b0c0d0e0ffaa6",
+      "response": "a5812c436172744465763100000000ffffb77f496113520d18e1b3e8acd0edfb1ede41a0a6ac1ecbd4f789b4f88f4fc3dd"
+    },
+    {
+      "step": "consume",
+      "what": "CONSUME",
+      "request": "a5021200014bf6517340aef486033e57601abc2ffc3b00",
+      "response": "a582140000000100081b770ff49501c384c0f983025e6d3a28"
+    },
+    {
+      "step": "replay",
+      "what": "CONSUME (same bytes again)",
+      "request": "a5021200014bf6517340aef486033e57601abc2ffc3b00",
+      "response": "a57f01033bf7"
+    }
+  ],
+  "eeprom": {
+    "identity_0x000": "43507631436172744465763191827743a486a97d0e2be3e6a55b0f19dcca612b015093605de716b8ea29962df860",
+    "records": [
+      {
+        "seq": 1,
+        "used": 0,
+        "boot": 0,
+        "slot": 1,
+        "addr": "0x060",
+        "bytes": "000000010000000000000000b8ac66f49e16360f0bcc15b2e197fd64"
+      },
+      {
+        "seq": 2,
+        "used": 0,
+        "boot": 1,
+        "slot": 2,
+        "addr": "0x080",
+        "bytes": "000000020000000000000001e66a5e8894c7f29b2564fe7356f7b67e"
+      },
+      {
+        "seq": 3,
+        "used": 1,
+        "boot": 1,
+        "slot": 3,
+        "addr": "0x0a0",
+        "bytes": "000000030000000100000001d73a0c866f1098287506c63028dd5e35"
+      }
+    ]
+  }
+}

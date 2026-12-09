@@ -42,7 +42,8 @@ jobs:
         if: always()
         run: |
           python3 host/attacks.py --out attack_results.md || true
-          for f in attack_results.md fuzz_results.md stress_results.md; do
+          python3 host/la_synth.py --out synth.vcd && python3 host/la_decode.py synth.vcd --master dev --out la_results.md > /dev/null || true
+          for f in attack_results.md fuzz_results.md stress_results.md la_results.md; do
             [ -f "$f" ] && { cat "$f"; echo; } >> "$GITHUB_STEP_SUMMARY"
           done
 

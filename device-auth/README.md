@@ -26,6 +26,10 @@ shows what each defence is for: four attacks break it, and the real design stops
 | Edit the usage counter in EEPROM | Broken | **Blocked** (fails closed) |
 | Write back an old EEPROM image (rollback) | Broken | **Detected** by the printer |
 
+**Documents:** [protocol specification](docs/PROTOCOL.md) (with test vectors the C code is
+checked against) · [STRIDE threat model](docs/THREAT_MODEL.md) ·
+[test plan](docs/TEST_PLAN.md) (every requirement and threat traced to its tests)
+
 **Contents:** [Hardware](#hardware-and-wiring) ·
 [Quick start](#quick-start) · [Testing](#testing) · [Design](#design) ·
 [Attacks](#attacks-insecure-baseline-vs-this-design-m5) ·
@@ -48,7 +52,9 @@ USB-to-UART adapter (3.3 V logic!)        Circuit Playground Classic
   line shows `junk=0` while the printer times out, no bytes are arriving: check the TX wire.
 * The board has two serial ports: the **adapter** carries the protocol (`--port`), and the
   board's **own USB port** carries uploads and the debug log.
-* Logic analyzer: probe the same two lines plus GND and decode as async serial, 38400 8N1.
+* Logic analyzer: probe the same two lines plus GND (channel 0 = adapter TX, channel 1 =
+  pad #1), at 1 MS/s or more. `host/la_decode.py` decodes a VCD or Saleae CSV export by itself
+  and checks it against the spec; see the [logic-analyzer procedures](docs/TEST_PLAN.md#logic-analyzer-procedures).
 
 ## Quick start
 
@@ -98,6 +104,8 @@ refuses a cartridge whose counter went backwards; `--baseline` talks to the inse
 | Frame fuzzer | 2,000 corrupted messages through the C parser and core under ASan/UBSan, every reply checked against a reference model | `python host/fuzz.py --sanitize` |
 | Stress | 1,000 print jobs to empty, reset and EEPROM audit every 100 | `python host/stress.py` |
 | Mutation testing | 38 planted bugs (skipped nonce burn, unchecked MAC, buffer overrun, ...) must each fail a test or the fuzzer | `python scripts/mutation_test.py` |
+| Spec vectors | the golden transcript and EEPROM records in `docs/PROTOCOL.md` are current, and the C core reproduces them byte for byte | `python -m pytest host/tests/test_spec_vectors.py` |
+| Logic-analyzer decoder | decodes synthetic captures (VCD and CSV, ±1.9 % clock error) and flags each fault planted in them | `python -m pytest host/tests/test_la_decode.py` |
 | Hardware | the same commands against the board | `printer.py`, `attacks.py`, `fuzz.py`, `stress.py` with `--target board` |
 
 ## Design
@@ -373,7 +381,10 @@ host/
   attacks.py       M5 attack suite (simulated or on the board)
   fuzz.py          M6 frame fuzzer;  stress.py: M6 1,000-job stress test
   coresim.py       the C core via ctypes, on a power-cuttable fake EEPROM; CFirmware = main.cpp's receive loop
+  spec_vectors.py  M7 golden transcript and test vectors (docs/spec_vectors.json)
+  la_decode.py     M7 logic-analyzer capture decoder and checker;  la_synth.py: synthetic captures
   tests/           pytest suite
+docs/              PROTOCOL.md, THREAT_MODEL.md, TEST_PLAN.md, spec_vectors.json
 scripts/           test_all.sh, mutation_test.py
 ```
 
@@ -387,7 +398,7 @@ scripts/           test_all.sh, mutation_test.py
 | M4 | MAC-verified, power-loss-safe EEPROM usage counter; key provisioned into EEPROM | ✅ verified on the board |
 | M5 | Insecure baseline + replay/clone/tamper/rollback attack suite | ✅ verified on the board, pinned in CI |
 | M6 | CI ✅, frame fuzzer (2,000 messages) and 1,000-job stress test ✅ verified on the board; TEST_REPORT.md | in progress |
-| M7 | Logic-analyzer captures, protocol spec, STRIDE threat model, test plan | |
+| M7 | Protocol spec ✅, STRIDE threat model ✅, test plan ✅, capture decoder ✅ (tested on synthetic captures); captures from the board | in progress |
 
 ## Learning log
 
