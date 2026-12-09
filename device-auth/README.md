@@ -111,3 +111,8 @@ EEPROM 0x000  identity  "CPv1" | cart_id(8) | key(32) | crc16
 
 M4 fixed the M3 limits: the usage counter survives power-up, the key is no longer compiled
 into flash, and the boot counter can no longer be torn by a power cut.
+
+## Learning log
+
+[`LEARNING_LOG.md`](LEARNING_LOG.md) records the concept sessions (threat model, HMAC vs. ECDSA,
+and so on) behind the design decisions, with the sources for each.
