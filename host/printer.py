@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """printer.py - the "printer": talks to the cartridge over the USB-to-UART adapter.
 
+    python host/printer.py --port /dev/ttyUSB0 provision CartDev1   # once per new board
     python host/printer.py --port /dev/ttyUSB0 ping
     python host/printer.py --port /dev/ttyUSB0 auth
     python host/printer.py --port /dev/ttyUSB0 print 5          # spend 5 units
@@ -25,6 +26,8 @@ def main() -> int:
     ap.add_argument("--port", required=True)
     ap.add_argument("--baud", type=int, default=38400)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("provision", help="write cart_id + diversified dev key (blank board only)"
+                   ).add_argument("cart_id", help="exactly 8 ASCII characters, e.g. CartDev1")
     sub.add_parser("ping")
     sub.add_parser("auth")
     sub.add_parser("print").add_argument("units", type=int)
@@ -34,7 +37,17 @@ def main() -> int:
     link = open_serial(a.port, a.baud)
     p = cp.Printer(link.xfer)
     try:
-        if a.cmd == "ping":
+        if a.cmd == "provision":
+            cid = a.cart_id.encode()
+            if len(cid) != cp.ID_LEN:
+                print("cart_id must be exactly 8 ASCII characters")
+                return 1
+            p.provision(cid, cp.diversify(p.master, cid))
+            print(f"PROVISIONED cart_id={cid.hex()} ({a.cart_id}); the board is resetting")
+            time.sleep(2.0)                    # watchdog reset + ~0.6 s boot
+            s = p.authenticate()
+            print(f"GENUINE cart_id={s.cart_id.hex()} used={s.used}/{cp.CAPACITY}")
+        elif a.cmd == "ping":
             ver, cid = p.ping()
             print(f"PONG version={ver} cart_id={cid.hex()} ({cid.decode(errors='replace')})")
         elif a.cmd == "auth":

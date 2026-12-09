@@ -28,11 +28,18 @@ VERSION = 1
 T_PING, T_PONG = 0x00, 0x80
 T_CHALLENGE, T_AUTH = 0x01, 0x81
 T_CONSUME, T_CONSUMED = 0x02, 0x82
+T_PROVISION, T_PROVISIONED = 0x03, 0x83
 T_ERROR = 0x7F
 
-E_BAD_LEN, E_UNKNOWN, E_NO_SESSION, E_BAD_TAG, E_RANGE, E_STORAGE, E_SELFTEST = range(1, 8)
+(E_BAD_LEN, E_UNKNOWN, E_NO_SESSION, E_BAD_TAG, E_RANGE, E_STORAGE, E_SELFTEST,
+ E_PROVISIONED, E_NOT_PROVISIONED) = range(1, 10)
 ERR_NAMES = {E_BAD_LEN: "BAD_LEN", E_UNKNOWN: "UNKNOWN", E_NO_SESSION: "NO_SESSION",
-             E_BAD_TAG: "BAD_TAG", E_RANGE: "RANGE", E_STORAGE: "STORAGE", E_SELFTEST: "SELFTEST"}
+             E_BAD_TAG: "BAD_TAG", E_RANGE: "RANGE", E_STORAGE: "STORAGE", E_SELFTEST: "SELFTEST",
+             E_PROVISIONED: "PROVISIONED", E_NOT_PROVISIONED: "NOT_PROVISIONED"}
+
+# EEPROM layout, mirror of nv.h
+NV_LABEL = b"CART-NV-v1"
+NV_RING_ADDR, NV_SLOTS, NV_SLOT_SIZE, NV_REC_LEN = 0x40, 8, 32, 28
 
 # DEVELOPMENT master secret. It is public (it is in git), so anything keyed from it is a toy.
 # A real printer keeps the master in a secure element and never exports it.
@@ -55,10 +62,19 @@ class Keys:
     auth: bytes
     write: bytes
     nonce: bytes
+    store: bytes     # keys the EEPROM counter records (nv.c); never used on the wire
 
     @classmethod
     def from_cart_key(cls, k: bytes) -> "Keys":
-        return cls(*(_h(k, KDF_LABEL, bytes([p])) for p in (1, 2, 3)))
+        return cls(*(_h(k, KDF_LABEL, bytes([p])) for p in (1, 2, 3, 4)))
+
+
+def nv_record(k_store: bytes, seq: int, used: int, boot: int) -> tuple[int, bytes]:
+    """(slot, 28 record bytes) exactly as nv.c writes them. Independent implementation, used
+    to check the C code's EEPROM image byte for byte."""
+    slot = seq % NV_SLOTS
+    body = struct.pack(">III", seq, used, boot)
+    return slot, body + _h(k_store, NV_LABEL, bytes([slot]), body)[:16]
 
 
 def tag(key: bytes, direction: int, *fields: bytes) -> bytes:
@@ -110,6 +126,15 @@ class Printer:
     def ping(self) -> tuple[int, bytes]:
         rp = self._call(T_PING, b"", T_PONG, 1 + ID_LEN)
         return rp[0], rp[1:]
+
+    def provision(self, cart_id: bytes, key: bytes) -> None:
+        """Factory step: give a blank cartridge its identity (write-once). The key travels in
+        clear, so do this on a trusted bench. The cartridge resets itself afterwards."""
+        if len(cart_id) != ID_LEN or len(key) != KEY_LEN:
+            raise ValueError("cart_id must be 8 bytes and key 32 bytes")
+        rp = self._call(T_PROVISION, cart_id + key, T_PROVISIONED, ID_LEN)
+        if rp != cart_id:
+            raise ProtocolError("PROVISIONED echoed a different cart_id")
 
     def authenticate(self, np: bytes | None = None) -> Session:
         np = secrets.token_bytes(NONCE_LEN) if np is None else np   # fresh, unpredictable
