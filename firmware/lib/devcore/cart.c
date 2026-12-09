@@ -6,7 +6,7 @@
 #define KDF_LABEL_LEN 11u
 
 enum { DIR_AUTH = 0x01, DIR_WRITE = 0x02, DIR_ACK = 0x03 };
-enum { KEY_AUTH = 0x01, KEY_WRITE = 0x02, KEY_NONCE = 0x03 };
+enum { KEY_AUTH = 0x01, KEY_WRITE = 0x02, KEY_NONCE = 0x03 };   /* 0x04: CART_KEY_STORE */
 
 /* Purpose key = HMAC(K, "CART-KDF-v1" | purpose). One key in storage, three independent keys
  * in use: compromise of one derived key says nothing about the others (NIST SP 800-108r1). */
@@ -43,6 +43,14 @@ static void update_u32(hmac_sha256_ctx *h, uint32_t v)
     uint8_t b[4];
     dc_store_be32(b, v);
     hmac_sha256_update(h, b, 4);
+}
+
+void cart_kdf(hmac_sha256_key *out, const uint8_t key[CART_KEY_LEN], uint8_t purpose)
+{
+    hmac_sha256_key master;
+    hmac_sha256_prepare(&master, key, CART_KEY_LEN);
+    derive(out, &master, purpose);
+    dc_secure_zero(&master, sizeof master);
 }
 
 void cart_init(cart_ctx *c, const uint8_t key[CART_KEY_LEN], const uint8_t cart_id[CART_ID_LEN],

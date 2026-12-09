@@ -1,4 +1,4 @@
-// Milestone 3 firmware: the Circuit Playground Classic acts as the cartridge.
+// Cartridge firmware (milestone 4): the Circuit Playground Classic acts as the cartridge.
 //
 //   Printer (PC + USB-to-UART adapter)  <--- UART1, 38400 8N1, 3.3 V --->  ATmega32u4
 //        adapter TX -> pad #0 RX (PD2/RXD1)     adapter RX <- pad #1 TX (PD3/TXD1)     GND-GND
@@ -15,8 +15,7 @@
 #include <avr/wdt.h>
 #include <string.h>
 
-#include "cart.h"
-#include "dev_key.h"
+#include "device.h"
 #include "frame.h"
 #include "hmac.h"
 #include "util.h"
@@ -33,13 +32,13 @@ static const uint8_t TC2_MAC[32] PROGMEM = {
     0x5b, 0xdc, 0xc1, 0x46, 0xbf, 0x60, 0x75, 0x4e, 0x6a, 0x04, 0x24, 0x26, 0x08, 0x95, 0x75, 0xc7,
     0x5a, 0x00, 0x3f, 0x08, 0x9d, 0x27, 0x39, 0x83, 0x9d, 0xec, 0x58, 0xb9, 0x64, 0xec, 0x38, 0x43};
 
-// EEPROM layout (milestone 3: boot counter only, plain write; M4 makes storage power-safe).
-static uint32_t *const EE_BOOT_COUNT = (uint32_t *)0;
+// No key in this image: the same firmware runs on every cartridge. Each board gets its own
+// identity (cart_id + diversified key) in EEPROM once, with `host/provision.py`. Uploading new
+// firmware does not touch EEPROM, so the identity and the usage counter survive updates.
 
 static frame_parser fp;
-static cart_ctx cart;
+static device dev;
 static bool kat_ok;
-static uint32_t boot_count;
 static uint16_t n_requests, n_auth, n_consumed, n_rejected;
 
 static bool self_test()
@@ -51,19 +50,12 @@ static bool self_test()
     return dc_ct_equal(got, exp, 32);
 }
 
-// The nonce generator needs a value that is different on every boot (see cart.c).
-static uint32_t bump_boot_count()
-{
-    uint32_t n = eeprom_read_dword(EE_BOOT_COUNT);
-    if (n == 0xFFFFFFFFul) n = 0;   // erased EEPROM reads as all ones
-    n++;
-    eeprom_update_dword(EE_BOOT_COUNT, n);   // "update" skips the write if unchanged: saves wear
-    return n;
-}
-
-// Milestone 3: usage lives in RAM only and resets on power-up. M4 replaces this callback with
-// a MAC-protected, two-slot EEPROM record that survives a power cut mid-write.
-static uint8_t commit_used(void *, uint32_t) { return 1; }
+// EEPROM access for nv.c. avr-libc's eeprom_read_byte waits for any write in progress, so
+// nv.c's read-back after a write also proves the write has finished (data is durable).
+// eeprom_update_byte skips the erase/write when the cell already holds the value: less wear.
+static uint8_t ee_read(void *, uint16_t a) { return eeprom_read_byte((const uint8_t *)a); }
+static void ee_write(void *, uint16_t a, uint8_t v) { eeprom_update_byte((uint8_t *)a, v); }
+static const nv_ops EE = {ee_read, ee_write, NULL};
 
 // The watchdog resets the chip if loop() stops running for 1 s (a hang, a stuck peripheral,
 // a corrupted stack). The worst-case request takes ~120 ms, so 1 s leaves a wide margin.
@@ -89,7 +81,7 @@ static void handle_frame()
     uint8_t rtype, resp[CART_RESP_MAX];
     uint8_t n;
     digitalWrite(LED, HIGH);
-    n = cart_handle(&cart, fp.type, fp.payload, fp.len, &rtype, resp);
+    n = dev_handle(&dev, fp.type, fp.payload, fp.len, &rtype, resp);
     send_frame(rtype, resp, n);
     dc_secure_zero(resp, sizeof resp);
     digitalWrite(LED, LOW);
@@ -108,8 +100,9 @@ static void debug_status()
     if (!Serial || Serial.availableForWrite() < 60 || millis() - last < 3000) return;
     last = millis();
     Serial.print(F("selftest=")); Serial.print(kat_ok ? F("PASS") : F("FAIL"));
-    Serial.print(F(" boot="));    Serial.print(boot_count);
-    Serial.print(F(" used="));    Serial.print(cart.used);
+    Serial.print(F(" state="));   Serial.print(dev.state);
+    Serial.print(F(" boot="));    Serial.print(dev_boot_count(&dev));
+    Serial.print(F(" used="));    Serial.print(dev_used(&dev));
     Serial.print(F(" req="));     Serial.print(n_requests);
     Serial.print(F(" auth="));    Serial.print(n_auth);
     Serial.print(F(" ok="));      Serial.print(n_consumed);
@@ -123,19 +116,15 @@ static void debug_status()
 
 void setup()
 {
-    uint8_t key[CART_KEY_LEN];
-
     pinMode(LED, OUTPUT);
     Serial.begin(115200);         // USB CDC (debug only): the baud number is ignored
     Serial1.begin(UART_BAUD);     // the protocol link
 
     kat_ok = self_test();
-    boot_count = bump_boot_count();
-
-    memcpy_P(key, DEV_CART_KEY, sizeof key);
-    cart_init(&cart, key, DEV_CART_ID, 0, boot_count, commit_used, NULL);
-    dc_secure_zero(key, sizeof key);   // only the derived midstates stay in RAM
-    if (!kat_ok) cart_disable(&cart);  // still answers, but only with ERROR SELFTEST
+    // Reads the identity, finds the newest valid counter record and durably bumps the boot
+    // count, all before the first nonce can exist. ~0.6 s of HMAC at 8 MHz, so it runs
+    // before the watchdog is armed.
+    dev_boot(&dev, &EE, kat_ok);
 
     fp_init(&fp);
     wdt_enable(WDTO_1S);
@@ -153,6 +142,16 @@ void loop()
     }
     fp_poll(&fp, millis());   // abandon a half-received frame if the sender went silent
 
-    if (!kat_ok) digitalWrite(LED, (millis() >> 7) & 1);   // fast blink: self-test failed
+    // Just provisioned: let the watchdog reset the chip so the normal boot path loads the
+    // new identity. Wait for the PROVISIONED reply to leave the UART first.
+    if (dev.state == DEV_REBOOT) {
+        Serial1.flush();
+        wdt_enable(WDTO_15MS);
+        for (;;) {}
+    }
+
+    // LED: fast blink = failed (self-test or storage), slow blink = waiting to be provisioned.
+    if (dev.state == DEV_FAILED) digitalWrite(LED, (millis() >> 7) & 1);
+    else if (dev.state == DEV_UNPROVISIONED) digitalWrite(LED, (millis() >> 10) & 1);
     debug_status();
 }

@@ -52,6 +52,7 @@ enum {
     CART_T_PING      = 0x00, CART_T_PONG     = 0x80,
     CART_T_CHALLENGE = 0x01, CART_T_AUTH     = 0x81,
     CART_T_CONSUME   = 0x02, CART_T_CONSUMED = 0x82,
+    CART_T_PROVISION = 0x03, CART_T_PROVISIONED = 0x83,   /* handled by device.c */
     CART_T_ERROR     = 0x7F
 };
 
@@ -63,8 +64,11 @@ enum {
     CART_E_NO_SESSION = 0x03,   /* CONSUME without a live CHALLENGE (or nonce already used) */
     CART_E_BAD_TAG    = 0x04,   /* CONSUME tag did not verify */
     CART_E_RANGE      = 0x05,   /* delta == 0, or not enough ink left */
-    CART_E_STORAGE    = 0x06,   /* persisting the counter failed: nothing was changed */
-    CART_E_SELFTEST   = 0x07    /* power-on known-answer test failed: device is disabled */
+    CART_E_STORAGE    = 0x06,   /* persisting the counter failed: nothing was changed; or, at
+                                 * boot, no counter record verified: device is disabled */
+    CART_E_SELFTEST   = 0x07,   /* power-on known-answer test failed: device is disabled */
+    CART_E_PROVISIONED     = 0x08,  /* PROVISION on a device that already has an identity */
+    CART_E_NOT_PROVISIONED = 0x09   /* anything but PROVISION before the device has a key */
 };
 
 #define CART_AUTH_LEN     (CART_ID_LEN + 4u + CART_NONCE_LEN + CART_TAG_LEN)   /* 44 */
@@ -94,6 +98,11 @@ typedef struct {
  * key: this cartridge's 32-byte key. used / boot_count: loaded from persistent storage. */
 void cart_init(cart_ctx *c, const uint8_t key[CART_KEY_LEN], const uint8_t cart_id[CART_ID_LEN],
                uint32_t used, uint32_t boot_count, cart_commit_fn commit, void *commit_user);
+
+/* Purpose key = HMAC(key, "CART-KDF-v1" | purpose), prepared for HMAC. Purposes 1-3 are used
+ * inside the engine; CART_KEY_STORE keys the EEPROM records (nv.c). */
+#define CART_KEY_STORE 0x04u
+void cart_kdf(hmac_sha256_key *out, const uint8_t key[CART_KEY_LEN], uint8_t purpose);
 
 /* Mark the device as unusable (e.g. failed power-on self-test). */
 void cart_disable(cart_ctx *c);
