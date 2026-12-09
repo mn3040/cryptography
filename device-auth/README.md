@@ -66,6 +66,30 @@ erase EEPROM, so the identity and the usage counter survive updates.
 LED: off = ready, slow blink = waiting to be provisioned, fast blink = failed (self-test or
 storage: every request then gets ERROR SELFTEST / STORAGE).
 
+### Lights and sound
+
+The NeoPixel ring and buzzer show what the cartridge is doing (`firmware/src/feedback.cpp`):
+
+| Event | Ring | Sound |
+|---|---|---|
+| Boot, self-test passed | cyan comet, two laps | rising chime |
+| Waiting to be provisioned | amber breathing | |
+| Provisioned | green spiral, then the board resets | major chord |
+| Ready | **ink gauge**: one pixel per 10% left, green → amber → red; top pixel breathes | |
+| Authenticated | soft blue pulse | |
+| Ink used | white glint where the ink went | tick |
+| Request rejected (bad tag, replayed or burned nonce, bad length, ...) | red double flash | two low buzzes |
+| Cartridge empty | first pixel blinks red | falling two-note |
+| Failed (self-test or storage, e.g. tampered counter) | slow red pulse | descending three-note |
+
+The slide switch mutes the buzzer (flip it if the board is silent). An M5 attack against the
+secure build is visible on the bench: a replayed or forged CONSUME gets the red flash, and a
+tampered counter puts the ring into the red pulse.
+
+The ring is only redrawn while no frame is arriving: `show()` blocks interrupts for about
+300 µs, close to the 260 µs a byte takes at 38400 baud. `loop 100` with `timeouts=0` confirms
+the link is unaffected.
+
 ## Persistent state (M4)
 
 See `firmware/lib/devcore/nv.h` for the layout and `device.h` for the boot sequence.

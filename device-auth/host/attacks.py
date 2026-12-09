@@ -97,7 +97,7 @@ class BoardTarget:
     def fresh(self, cart_id: bytes, key: bytes) -> None:
         self.write_eeprom(b"\xff" * coresim.EE_SIZE)      # erase: the board boots unprovisioned
         cp.Printer(self.xfer).provision(cart_id, key)
-        time.sleep(2.5)                                   # watchdog reset + boot
+        time.sleep(3.0)                                   # goodbye animation, reset, boot
         version, _ = cp.Printer(self.xfer).ping()
         want = 0 if self.profile == BASELINE else cp.VERSION
         if version != want:

@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "device.h"
+#include "feedback.h"
 #include "frame.h"
 #include "hmac.h"
 #include "util.h"
@@ -69,6 +70,8 @@ static void feed_watchdog()
     wdt_reset();
 }
 
+static void wdt_reset_fn() { wdt_reset(); }
+
 static void send_frame(uint8_t type, const uint8_t *payload, uint8_t len)
 {
     uint8_t out[FRAME_MAX_SIZE];
@@ -83,7 +86,9 @@ static void handle_frame()
     digitalWrite(LED, HIGH);
     n = dev_handle(&dev, fp.type, fp.payload, fp.len, &rtype, resp);
     send_frame(rtype, resp, n);
+    uint8_t code = (rtype == CART_T_ERROR) ? resp[0] : 0;
     dc_secure_zero(resp, sizeof resp);
+    fb_event(fp.type, rtype, code, dev.state, dev_used(&dev));
     digitalWrite(LED, LOW);
 
     n_requests++;
@@ -120,6 +125,7 @@ static void debug_status()
 void setup()
 {
     pinMode(LED, OUTPUT);
+    fb_begin();                   // ring off, buzzer quiet, mute switch read
     Serial.begin(115200);         // USB CDC (debug only): the baud number is ignored
     Serial1.begin(UART_BAUD);     // the protocol link
 
@@ -128,6 +134,7 @@ void setup()
     // count, all before the first nonce can exist. ~0.6 s of HMAC at 8 MHz, so it runs
     // before the watchdog is armed.
     dev_boot(&dev, &EE, kat_ok);
+    fb_boot(dev.state, dev_used(&dev));
 
     fp_init(&fp);
     wdt_enable(WDTO_1S);
@@ -149,6 +156,7 @@ void loop()
     // new identity. Wait for the PROVISIONED reply to leave the UART first.
     if (dev.state == DEV_REBOOT) {
         Serial1.flush();
+        fb_provisioned(wdt_reset_fn);    // ~0.7 s green spiral + chord, watchdog fed
         wdt_enable(WDTO_15MS);
         for (;;) {}
     }
@@ -157,4 +165,6 @@ void loop()
     if (dev.state == DEV_FAILED) digitalWrite(LED, (millis() >> 7) & 1);
     else if (dev.state == DEV_UNPROVISIONED) digitalWrite(LED, (millis() >> 10) & 1);
     debug_status();
+    // Lights and sound (feedback.h). Only redraw while no frame is half received.
+    fb_poll(fp.st == FP_WAIT_SOF && !Serial1.available(), dev.state, dev_used(&dev));
 }
