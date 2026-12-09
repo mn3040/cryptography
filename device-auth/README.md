@@ -172,6 +172,14 @@ python host/attacks.py --target board --profile secure --uart COM9 --usb COM7
 python host/printer.py --port COM9 provision CartDev1     # give the board its identity back
 ```
 
+The script prints each step as it happens (EEPROM dump, edit, replay, what the printer
+decided); `-v` also shows every frame on the wire, `-q` only the table.
+
+Rolling back EEPROM also rolls back the boot count, so the cartridge hands out the same nonces
+Nk again (visible in `-v` output). A CONSUME recorded after the snapshot then verifies a second
+time. That only spends ink, so it gains a refiller nothing, but it is another reason rollback
+needs a counter that cannot be rewound.
+
 `--uart` is the adapter (protocol), `--usb` is the board's own port: the script resets the
 board into the bootloader there and reads/writes EEPROM with PlatformIO's avrdude. `--out FILE`
 saves the results table.
