@@ -53,7 +53,7 @@ USB-to-UART adapter (3.3 V logic!)        Circuit Playground Classic
 * The board has two serial ports: the **adapter** carries the protocol (`--port`), and the
   board's **own USB port** carries uploads and the debug log.
 * Logic analyzer: probe the same two lines plus GND (channel 0 = adapter TX, channel 1 =
-  pad #1), at 1 MS/s or more. `host/la_decode.py` decodes a VCD or Saleae CSV export by itself
+  pad #1), at 1 MS/s or more. `host/la_decode.py` decodes a PulseView `.sr`, VCD or Saleae CSV by itself
   and checks it against the spec; see the [logic-analyzer procedures](docs/TEST_PLAN.md#logic-analyzer-procedures).
 
 ## Quick start
@@ -105,7 +105,7 @@ refuses a cartridge whose counter went backwards; `--baseline` talks to the inse
 | Stress | 1,000 print jobs to empty, reset and EEPROM audit every 100 | `python host/stress.py` |
 | Mutation testing | 38 planted bugs (skipped nonce burn, unchecked MAC, buffer overrun, ...) must each fail a test or the fuzzer | `python scripts/mutation_test.py` |
 | Spec vectors | the golden transcript and EEPROM records in `docs/PROTOCOL.md` are current, and the C core reproduces them byte for byte | `python -m pytest host/tests/test_spec_vectors.py` |
-| Logic-analyzer decoder | decodes synthetic captures (VCD and CSV, ±1.9 % clock error) and flags each fault planted in them | `python -m pytest host/tests/test_la_decode.py` |
+| Logic-analyzer decoder | decodes synthetic captures (`.sr`, VCD and CSV, ±1.9 % clock error) and flags each fault planted in them | `python -m pytest host/tests/test_la_decode.py` |
 | Hardware | the same commands against the board | `printer.py`, `attacks.py`, `fuzz.py`, `stress.py` with `--target board` |
 
 ## Design

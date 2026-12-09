@@ -8,6 +8,7 @@ the wire should look like.
 
     python host/la_synth.py --out capture.vcd                # sigrok / PulseView format
     python host/la_synth.py --out capture.csv                # Saleae Logic 2 digital CSV
+    python host/la_synth.py --out capture.sr                 # PulseView session, 2 MS/s
     python host/la_synth.py --out c.vcd --baud-error 1.5     # cartridge clock 1.5 % fast
 """
 from __future__ import annotations
@@ -102,9 +103,32 @@ def write_csv(path: pathlib.Path, lines: list[Line], names: list[str]) -> None:
     path.write_text("\n".join(rows) + "\n")
 
 
+def write_sr(path: pathlib.Path, lines: list[Line], names: list[str], end: float,
+             rate: float = 2e6) -> None:
+    """A sigrok session file as PulseView saves it, sampled at `rate` (8 probes, 1 byte each)."""
+    import zipfile
+    n = int(end * rate) + 1
+    buf = bytearray(n)
+    for i, ln in enumerate(lines):
+        level, k = 1, 0
+        for t, lv in ln.edges + [(end + 1, 1)]:
+            stop = min(n, int(t * rate) + 1)        # samples taken at or before the edge
+            if level:
+                for j in range(k, stop):
+                    buf[j] |= 1 << i
+            k, level = max(k, stop), lv
+    meta = ["[global]", "sigrok version=0.5.2", "", "[device 1]", "capturefile=logic-1",
+            f"total probes={len(lines)}", f"samplerate={rate / 1e6:g} MHz", "total analog=0"]
+    meta += [f"probe{i + 1}={nm}" for i, nm in enumerate(names)] + ["unitsize=1", ""]
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("version", "2")
+        z.writestr("metadata", "\n".join(meta))
+        z.writestr("logic-1-1", bytes(buf))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("--out", required=True, type=pathlib.Path, help=".vcd or .csv")
+    ap.add_argument("--out", required=True, type=pathlib.Path, help=".vcd, .csv or .sr")
     ap.add_argument("--baud-error", type=float, default=0.0, help="cartridge clock error, %%")
     ap.add_argument("--seed", type=int, help="add random gaps between bytes")
     a = ap.parse_args()
@@ -112,6 +136,8 @@ def main() -> None:
     names = ["Printer TX", "Cartridge TX"]
     if a.out.suffix.lower() == ".csv":
         write_csv(a.out, [p, c], names)
+    elif a.out.suffix.lower() == ".sr":
+        write_sr(a.out, [p, c], ["D0", "D1"], end)
     else:
         write_vcd(a.out, [p, c], names, end)
     print(f"wrote {a.out} ({len(p.edges) + len(c.edges)} edges, {end:.3f} s)")

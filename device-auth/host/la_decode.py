@@ -10,6 +10,7 @@ and checks the wire against docs/PROTOCOL.md:
   secret) every tag verifies and the counter moves by exactly delta.
 
 Input formats (any analyzer that can export one of them):
+  .sr   sigrok / PulseView session file, as saved (File > Save)
   .vcd  sigrok-cli / PulseView ("-O vcd", or File > Save As > VCD); also most other tools
   .csv  Saleae Logic 2 "Export Data > CSV" of the digital channels (a time column in
         seconds, then one 0/1 column per channel, one row per change)
@@ -116,8 +117,44 @@ def load_csv(path: pathlib.Path) -> list[Channel]:
     return chans
 
 
+def load_sr(path: pathlib.Path) -> list[Channel]:
+    """A sigrok session file (PulseView's File > Save): a zip holding 'metadata' and the
+    samples in logic-1-1, logic-1-2, ... (unitsize bytes per sample, bit i = probe i+1)."""
+    import configparser
+    import re
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        meta = configparser.ConfigParser()
+        meta.read_string(z.read("metadata").decode())
+        dev = meta["device 1"]
+        rate = dev["samplerate"].split()
+        mult = {"hz": 1, "khz": 1e3, "mhz": 1e6, "ghz": 1e9}[(rate[1] if len(rate) > 1 else "Hz").lower()]
+        dt = 1 / (float(rate[0]) * mult)
+        unit = int(dev.get("unitsize", "1"))
+        base = dev.get("capturefile", "logic-1")
+        names = sorted((n for n in z.namelist() if re.fullmatch(re.escape(base) + r"(-\d+)?", n)),
+                       key=lambda n: int(n.rsplit("-", 1)[1]) if n != base else 0)
+        data = b"".join(z.read(n) for n in names)
+    probes = sorted((int(k[5:]), v) for k, v in dev.items() if re.fullmatch(r"probe\d+", k))
+    words = memoryview(data)[: len(data) // unit * unit]
+    chans = []
+    for idx, name in probes:
+        byte, bit = divmod(idx - 1, 8)
+        col = words[byte::unit]
+        init = (col[0] >> bit) & 1 if len(col) else 1
+        edges, last = [], init
+        for k, w in enumerate(col):
+            v = (w >> bit) & 1
+            if v != last:
+                edges.append((k * dt, v))
+                last = v
+        chans.append(Channel(name, init, edges))
+    return chans
+
+
 def load(path: pathlib.Path) -> list[Channel]:
-    return load_csv(path) if path.suffix.lower() == ".csv" else load_vcd(path)
+    ext = path.suffix.lower()
+    return load_csv(path) if ext == ".csv" else load_sr(path) if ext == ".sr" else load_vcd(path)
 
 
 # ----------------------------------------------------------------------------- UART

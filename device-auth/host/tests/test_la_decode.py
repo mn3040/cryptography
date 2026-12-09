@@ -34,17 +34,18 @@ def draw(exchanges, latency=0.1, req_gap=0.0):
     return p, c
 
 
-@pytest.mark.parametrize("fmt", ["vcd", "csv"])
+@pytest.mark.parametrize("fmt", ["vcd", "csv", "sr"])
 def test_clean_capture_round_trip(tmp_path, fmt):
     p, c, end = ls.build(seed=7)
     f = tmp_path / f"cap.{fmt}"
-    (ls.write_vcd(f, [p, c], NAMES, end) if fmt == "vcd" else ls.write_csv(f, [p, c], NAMES))
+    {"vcd": lambda: ls.write_vcd(f, [p, c], NAMES, end), "csv": lambda: ls.write_csv(f, [p, c], NAMES),
+     "sr": lambda: ls.write_sr(f, [p, c], NAMES, end)}[fmt]()
     res = la.analyze(la.load(f), None, None, cp.DEV_MASTER)
     assert all(ch.ok for ch in res["checks"]), [ch for ch in res["checks"] if not ch.ok]
     wire = [dp.encode(fr.type, fr.payload).hex() for _, fr in res["rows"]]
     want = [x for ex in sv.build()["transcript"] for x in (ex["request"], ex["response"])]
     assert wire == want
-    assert round(res["timing"]["CHALLENGE"][0], 4) == 0.118
+    assert res["timing"]["CHALLENGE"][0] == pytest.approx(0.118, abs=1e-5)   # synthetic jitter after the last byte: < bit/4
 
 
 @pytest.mark.parametrize("err", [-1.9, 1.9])

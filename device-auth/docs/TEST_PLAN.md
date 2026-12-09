@@ -125,23 +125,53 @@ closed. `--uart` is the adapter, `--usb` the board's port.
 
 ### Logic-analyzer procedures
 
-Any analyzer with two digital inputs at **≥ 1 MS/s** (a bit is 26 µs; 2 MS/s or more is
-better) that can export VCD (sigrok / PulseView, most open-source tools) or Saleae Logic 2's
-digital CSV. Probes: channel 0 on the adapter's TX (printer → cartridge, board pad #0),
-channel 1 on the board's pad #1 (cartridge → printer), ground to GND. Threshold for 3.3 V
-logic. `la_decode.py` swaps the channels by itself if they are the other way round.
+Any analyzer with two digital inputs at **≥ 1 MS/s** (a bit is 26 µs) works if it can save a
+sigrok `.sr` session, a VCD, or a Saleae Logic 2 digital CSV. `la_decode.py` reads all three
+and swaps the two channels by itself if they are the wrong way round. Before a real capture,
+check the toolchain on a synthetic one:
+`python host/la_synth.py --out synth.sr && python host/la_decode.py synth.sr --master dev`.
 
-Capture with sigrok-cli (fx2lafw-based 8-channel analyzers, for example):
+#### Setup: HiLetgo 24 MHz 8-channel analyzer (Cypress FX2 clone) on Windows
 
-```bash
-sigrok-cli -d fx2lafw --config samplerate=2m --channels D0,D1 --time 5s -o la2.sr
-sigrok-cli -i la2.sr -O vcd -o la2.vcd
-python host/la_decode.py la2.vcd --master dev --out la2_report.md
+This board is a Cypress CY7C68013A (FX2LP). It works with the free **PulseView** (sigrok)
+through its `fx2lafw` driver. Saleae's own Logic software does not support clones; do not use it.
+Its inputs switch at about 1.4 V and tolerate 5 V, so 3.3 V logic is fine as it is.
+
+1. **Install** PulseView from sigrok.org (Downloads → Windows installer; the nightly build
+   is the most up to date). The sigrok-cli installer on the same page is optional, for
+   scripted captures. Both come with **Zadig**.
+2. **Driver** (once): plug in the analyzer, open *Zadig* from the Start menu, Options →
+   *List All Devices*, pick the analyzer (it may show as "Unknown Device", "Cypress FX2" or
+   "Saleae Logic"; USB ID `0925 3881` or `04B4 8613`), choose **WinUSB**, *Install Driver*.
+3. **Connect in PulseView:** the device drop-down → *fx2lafw (generic driver for FX2 based
+   LAs)* → interface USB → *Scan for devices* → select it → OK. PulseView loads firmware
+   into the analyzer each time. If it is found but then fails to open, run Zadig once more
+   for the device it re-enumerated as (USB ID `1D50 608C`, "fx2lafw").
+4. **Wire it** (power the board as usual; the analyzer shares the PC's ground, but clip GND
+   anyway). PulseView's D0–D7 are the header pins CH0–CH7 (if yours are labelled CH1–CH8,
+   CH1 is D0). Leave the analyzer's own VCC pin unconnected.
+
+   ```
+   Analyzer  CH0 (D0) ──► board pad #0 RX (= adapter TX wire)   printer → cartridge
+             CH1 (D1) ──► board pad #1 TX (= adapter RX wire)   cartridge → printer
+             GND      ──► board GND
+   ```
+5. **Settings:** sample rate **2 MHz** (77 samples per bit; higher rates make the FX2
+   drop samples over USB and shorten the capture), samples **10 M** (5 s); in the channel
+   menu, disable D2–D7. Optional, to see the bytes on screen: *Add protocol decoder* →
+   UART, RX = D0, TX = D1, 38400 baud, 8 data bits, no parity, 1 stop bit. Optional: click
+   the D0 label and set a falling-edge trigger, so the capture starts at the first byte.
+6. **Capture:** click *Run*, then within 5 s run the printer command in PowerShell. Save
+   with File → Save As (`.sr`).
+7. **Check:** `python host/la_decode.py LA-2.sr --master dev --out docs/captures/LA-2.md`
+
+Scripted alternative (two PowerShell windows; start the capture, then the printer command):
+
+```powershell
+sigrok-cli -d fx2lafw --config samplerate=2m --channels D0,D1 --time 5s -o LA-2.sr
+python host/printer.py --port COM9 auth
+python host/la_decode.py LA-2.sr --master dev
 ```
-
-With Saleae Logic 2: capture channels 0 and 1, then File → Export Data → CSV (digital only),
-and run `la_decode.py` on the CSV. Before a real capture, check the decoder and the setup with
-a synthetic one: `python host/la_synth.py --out synth.vcd && python host/la_decode.py synth.vcd --master dev`.
 
 | ID | Capture while running | Pass when | Shows |
 |---|---|---|---|
@@ -152,7 +182,7 @@ a synthetic one: `python host/la_synth.py --out synth.vcd && python host/la_deco
 | LA-5 | 20 s of `fuzz.py --target board` | framing checks FAIL on channel 0 only (by design: damaged frames); channel 1 has no CRC errors, no stray bytes, and no reply to a damaged frame | F6 and L3 under attack |
 | LA-6 | `printer.py loop 20` | median CHALLENGE → AUTH and CONSUME → CONSUMED latency within 10 % of the simulator's 118 ms and 95 ms; no gap over 50 ms inside a frame | that the simulator's cycle counts hold on the chip |
 
-Save each report (`--out`) as `docs/captures/LA-n.md` together with the capture file.
+Save each report (`--out`) as `docs/captures/LA-n.md` together with the `.sr` file.
 
 ## 6. Entry and exit criteria
 
@@ -171,6 +201,6 @@ Save each report (`--out`) as `docs/captures/LA-n.md` together with the capture 
 |---|---|
 | Automated (U1–M1) | all pass in CI |
 | Hardware (HW-1 to HW-4) | pass on 2026-12-09; HW-5 not yet run |
-| Logic analyzer | decoder done and tested on synthetic captures (12 tests: clean capture in both formats, ±1.9 % clock error, and one capture built to fail each check); LA-1 to LA-6 waiting for an analyzer |
+| Logic analyzer | decoder done and tested on synthetic captures (13 tests: clean capture in all three formats, ±1.9 % clock error, and one capture built to fail each check); LA-1 to LA-6 waiting for captures (HiLetgo FX2 analyzer, PulseView) |
 | Gap: V7 | `printer.py` reads the PONG version but does not refuse version 0 |
 | Gap: brown-out fuse | not checked on this board (README "Known limits") |
