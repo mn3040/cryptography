@@ -36,8 +36,9 @@ The work demonstrates practical implementations of classical and modern cryptogr
 - Key diversification and purpose keys (NIST SP 800-108r1), domain separation, nonces
 - MAC-verified, power-loss-safe usage counter in EEPROM
 - Runs on real hardware (Circuit Playground Classic, over a UART link through a CP2102 adapter)
-- Attack suite: replay, clone, tamper and rollback attacks that break a deliberately insecure
-  baseline build and are blocked (or, for rollback, detected) by the real design
+- Attack suite, run on the real board: replay, clone, tamper and rollback attacks that break a
+  deliberately insecure baseline build and are blocked (or, for rollback, detected) by the
+  real design
 - Tested on the host, in a cycle-accurate AVR simulator, by mutation testing, and against an
   independent Python implementation, in GitHub Actions CI.
   See [`device-auth/README.md`](device-auth/README.md).

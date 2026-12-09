@@ -154,6 +154,12 @@ anything on the UART and build an emulator, and they do not have the printer's m
 | Rollback | Writes back a genuine EEPROM image taken when the cartridge was fuller | **Broken**: 900 → 200 | **Detected** by the printer's ledger |
 | Rollback, printer without ledger | same | | **Broken** (known limit, below) |
 
+**On the board (2026-12-09):** the same table, run against the real ATmega32u4 over the CP2102
+UART link with EEPROM read and written through the bootloader by avrdude: all four attacks
+BROKEN against the `device_insecure` image; replay, clone and tamper BLOCKED and rollback
+DETECTED against the `device` image (rollback with no ledger BROKEN, the known limit).
+Identical to the simulated results.
+
 `host/tests/test_attacks.py` pins this whole table in CI: every attack must break the baseline
 (so the attack is real) and must fail against the design.
 
@@ -192,13 +198,14 @@ saves the results table.
 | M2 | CRC-16 framing, state-machine parser with timeouts | ✅ |
 | M3 | Challenge-response protocol over hardware UART, watchdog, power-on self-test | ✅ verified on the board |
 | M4 | MAC-verified, power-loss-safe EEPROM usage counter; key provisioned into EEPROM | ✅ verified on the board |
-| M5 | Insecure baseline + replay/clone/tamper/rollback attack suite | ✅ in simulation and CI; board run pending |
+| M5 | Insecure baseline + replay/clone/tamper/rollback attack suite | ✅ verified on the board, pinned in CI |
 | M6 | CI ✅, frame fuzzing, hardware-in-the-loop stress and fault injection, TEST_REPORT.md | partly |
 | M7 | Logic-analyzer captures, protocol spec, STRIDE threat model, test plan | |
 
 **Hardware check (M3/M4), 2026-12-09:** firmware flashed to a Circuit Playground Classic
 (14,576 B flash, 810 B RAM); power-on self-test PASS; over a CP2102 USB-to-UART adapter at
-38400 8N1, `provision`, `auth`, `print 5` and `loop 100` all succeeded.
+38400 8N1, `provision`, `auth`, `print 5` and `loop 100` all succeeded, and again with the
+NeoPixel/buzzer feedback running (`loop 100` with no timeouts).
 
 M4 fixed the M3 limits: the usage counter survives power-up, the key is no longer compiled
 into flash, and the boot counter can no longer be torn by a power cut.
