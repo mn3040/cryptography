@@ -201,6 +201,6 @@ Save each report (`--out`) as `docs/captures/LA-n.md` together with the `.sr` fi
 |---|---|
 | Automated (U1–M1) | all pass in CI |
 | Hardware (HW-1 to HW-4) | pass on 2026-12-09; HW-5 not yet run |
-| Logic analyzer | decoder done and tested on synthetic captures (13 tests: clean capture in all three formats, ±1.9 % clock error, and one capture built to fail each check); LA-1 to LA-6 waiting for captures (HiLetgo FX2 analyzer, PulseView) |
+| Logic analyzer | decoder done and tested on synthetic captures (16 tests: clean capture in all three formats, ±1.9 % clock error, channel subsets and empty captures, and one capture built to fail each check); LA-1 to LA-6 waiting for captures (HiLetgo FX2 analyzer, PulseView) |
 | Gap: V7 | `printer.py` reads the PONG version but does not refuse version 0 |
 | Gap: brown-out fuse | not checked on this board (README "Known limits") |

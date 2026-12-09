@@ -53,7 +53,7 @@ def test_clock_error_within_tolerance(err):
     p, c, _ = ls.build(baud_error_pct=err)
     res = la.analyze(chans(p, c), None, None, cp.DEV_MASTER)
     assert not failed(res)
-    est = float(res["checks"][1].detail.split()[0])
+    est = float(next(c for c in res["checks"] if c.name.startswith("Baud rate, cart")).detail.split()[0])
     assert est == pytest.approx(ls.BAUD * (1 + err / 100), rel=1e-3)
 
 
@@ -126,3 +126,38 @@ def test_repeated_nonce_is_flagged():
     q, r = bytes.fromhex(t["request"]), bytes.fromhex(t["response"])
     p, c = draw([(q, r), (q, r)])                                       # same Np, same Nk twice
     assert "No repeated nonce" in failed(la.analyze(chans(p, c), None, None, None))
+
+
+def test_sr_traffic_on_other_pins_is_found(tmp_path):
+    """Clips on D2/D3 with D0/D1 idle: the decoder picks the two busy channels by itself."""
+    p, c, end = ls.build(steps=["ping", "challenge"])
+    f = tmp_path / "cap.sr"
+    ls.write_sr(f, [ls.Line(), ls.Line(), p, c], ["D0", "D1", "D2", "D3"], end)
+    res = la.analyze(la.load(f), None, None, cp.DEV_MASTER)
+    assert not failed(res) and (res["printer"], res["cart"]) == ("D2", "D3")
+    assert any("D0: 0" in n and "D2: " in n for n in res["notes"])
+
+
+def test_empty_capture_says_so(tmp_path):
+    f = tmp_path / "cap.sr"
+    ls.write_sr(f, [ls.Line(), ls.Line()], ["D0", "D1"], 0.5)
+    res = la.analyze(la.load(f), None, None, None)
+    assert "Traffic on both lines" in failed(res)
+    assert any("did not overlap" in n for n in res["notes"])
+
+
+def test_sr_with_only_some_channels_enabled(tmp_path):
+    """PulseView with D2-D7 disabled except two: sigrok lists only the enabled channels
+    (probe3=D2, probe4=D3) and packs their samples into bits 0 and 1."""
+    import zipfile
+    p, c, end = ls.build(steps=["ping"])
+    f = tmp_path / "cap.sr"
+    ls.write_sr(f, [p, c], ["D2", "D3"], end)
+    with zipfile.ZipFile(f) as z:
+        files = {n: z.read(n) for n in z.namelist()}
+    files["metadata"] = files["metadata"].replace(b"probe1=D2", b"probe3=D2").replace(b"probe2=D3", b"probe4=D3")
+    with zipfile.ZipFile(f, "w") as z:
+        for n, d in files.items():
+            z.writestr(n, d)
+    res = la.analyze(la.load(f), None, None, None)
+    assert not failed(res) and (res["printer"], res["cart"]) == ("D2", "D3")

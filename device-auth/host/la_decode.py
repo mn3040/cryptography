@@ -38,6 +38,7 @@ import cartproto as cp
 import devproto as dp
 
 BAUD = 38400
+LOAD_INFO: dict = {}         # set by the loaders: capture length
 BAUD_TOL = 0.02              # 8N1 tolerates about +-2 % between both ends in total
 INTRA_FRAME_TIMEOUT = 0.050  # frame.h FRAME_TIMEOUT_MS
 LINK_TIMEOUT = 0.5           # link.py: the printer gives up after 0.5 s
@@ -119,7 +120,7 @@ def load_csv(path: pathlib.Path) -> list[Channel]:
 
 def load_sr(path: pathlib.Path) -> list[Channel]:
     """A sigrok session file (PulseView's File > Save): a zip holding 'metadata' and the
-    samples in logic-1-1, logic-1-2, ... (unitsize bytes per sample, bit i = probe i+1)."""
+    samples in logic-1-1, logic-1-2, ... (unitsize bytes per sample)."""
     import configparser
     import re
     import zipfile
@@ -135,21 +136,39 @@ def load_sr(path: pathlib.Path) -> list[Channel]:
         names = sorted((n for n in z.namelist() if re.fullmatch(re.escape(base) + r"(-\d+)?", n)),
                        key=lambda n: int(n.rsplit("-", 1)[1]) if n != base else 0)
         data = b"".join(z.read(n) for n in names)
-    probes = sorted((int(k[5:]), v) for k, v in dev.items() if re.fullmatch(r"probe\d+", k))
-    words = memoryview(data)[: len(data) // unit * unit]
-    chans = []
-    for idx, name in probes:
-        byte, bit = divmod(idx - 1, 8)
-        col = words[byte::unit]
-        init = (col[0] >> bit) & 1 if len(col) else 1
-        edges, last = [], init
-        for k, w in enumerate(col):
-            v = (w >> bit) & 1
-            if v != last:
-                edges.append((k * dt, v))
-                last = v
-        chans.append(Channel(name, init, edges))
-    return chans
+    # Only enabled channels are listed (probeN, N = pin number + 1), and their samples are
+    # packed: the k-th listed channel is bit k, whatever its pin. That is how sigrok's own
+    # reader maps them (checked with sigrok-cli 0.7.2 and channel subsets such as D1,D3).
+    listed = sorted((int(k[5:]), v) for k, v in dev.items() if re.fullmatch(r"probe\d+", k))
+    probes = {bit: name for bit, (_, name) in enumerate(listed)}
+    n = len(data) // unit
+    LOAD_INFO["duration"] = n * dt
+    # Walk the runs of identical samples (a regex runs in C, so 10 M samples take well under
+    # a second), and look at each bit only where the sample value changes.
+    if unit == 1:
+        runs = ((m.start(), data[m.start()]) for m in re.finditer(rb"(.)\1*", data, re.S))
+    else:
+        words = memoryview(data)[: n * unit].cast({2: "H", 4: "I"}[unit])
+        runs = ((k, w) for k, w in enumerate(words) if k == 0 or w != words[k - 1])
+    nbits = unit * 8
+    init: list[int] | None = None
+    edges: list[list[tuple[float, int]]] = [[] for _ in range(nbits)]
+    last = 0
+    for k, w in runs:
+        if init is None:
+            init = [(w >> b) & 1 for b in range(nbits)]
+        else:
+            ch = w ^ last
+            while ch:
+                b = (ch & -ch).bit_length() - 1
+                edges[b].append((k * dt, (w >> b) & 1))
+                ch &= ch - 1
+        last = w
+    init = init or [1] * nbits
+    # Every named probe, plus any unnamed bit that has activity (in case a tool numbers the
+    # bits differently from the probe list).
+    return [Channel(probes.get(b, f"bit{b}"), init[b], edges[b])
+            for b in range(nbits) if b in probes or edges[b]]
 
 
 def load(path: pathlib.Path) -> list[Channel]:
@@ -315,8 +334,16 @@ def analyze(chans: list[Channel], printer: str | None, cart: str | None,
 
     if len(chans) < 2:
         raise SystemExit("need two channels (printer TX and cartridge TX)")
-    pch, cch = find(printer, 0), find(cart, 1)
     notes: list[str] = []
+    activity = ", ".join(f"{c.name}: {len(c.edges)}" for c in chans)
+    notes.append(f"edges per channel: {activity}"
+                 + (f"; capture {LOAD_INFO['duration']:.2f} s" if "duration" in LOAD_INFO else ""))
+    if printer is None and cart is None:
+        # The two busiest channels, in channel order: works whichever pins the clips are on.
+        busiest = sorted(sorted(range(len(chans)), key=lambda k: -len(chans[k].edges))[:2])
+        pch, cch = chans[busiest[0]], chans[busiest[1]]
+    else:
+        pch, cch = find(printer, 0), find(cart, 1)
 
     def decode(ch: Channel) -> tuple[float | None, list[UByte], Stream]:
         est = estimate_baud(ch, uart_decode(ch, BAUD))
@@ -337,6 +364,13 @@ def analyze(chans: list[Channel], printer: str | None, cart: str | None,
 
     def check(name: str, ok: bool, detail: str) -> None:
         checks.append(Check(name, ok, detail))
+
+    check("Traffic on both lines", bool(pb) and bool(cb),
+          f"{len(pb)} bytes printer → cartridge, {len(cb)} bytes cartridge → printer")
+    if not pb or not cb:
+        notes.append("no UART traffic on one or both lines. If no channel above has edges, the "
+                     "capture did not overlap the printer command, or the probes or GND are not "
+                     "connected. If other channels have edges, pass them with --printer and --cart.")
 
     for label, est in (("printer", pe), ("cartridge", ce)):
         ok = est is not None and abs(est / BAUD - 1) <= BAUD_TOL
