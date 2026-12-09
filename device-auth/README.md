@@ -270,6 +270,15 @@ LEN never checked, CRC never checked, no timeout, CONSUME tag or length never ch
 writing past the response buffer). It finds all 7. The last one leaves every reply byte
 correct, and only the sanitizer catches it.
 
+**Found on the first board run, and fixed:** a genuine CHALLENGE went unanswered. The USB debug
+line was the cause. On the 32u4, every `Serial.print()` waits up to 250 ms for room in the
+USB endpoint when the PC has the port open but is not reading. Closing the port on Windows can
+leave it in that state. A ~120-character line made of ~26 print calls could then stall the
+loop for seconds: replies missed the printer's 0.5 s deadline, and the 1 s watchdog could reset
+the chip. `main.cpp` now builds the line in RAM and sends only as many bytes as the endpoint has
+room for on each pass through the loop. It drops the line if the PC stops reading. It also uses
+`Serial.dtr()` instead of `if (!Serial)`, which hides a 10 ms `delay()` in the Arduino core.
+
 What the fuzzer showed about the design (both match the spec, so they are documented here,
 not fixed):
 
