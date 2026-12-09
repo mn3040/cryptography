@@ -77,6 +77,54 @@ MUTANTS = [
      "parser: never returns to WAIT_SOF", None),
 ]
 
+# M6: the same idea for the frame fuzzer (host/fuzz.py --sanitize, 2,000 corrupted messages):
+# each bug below must make it fail, either through its reference model or through ASan/UBSan.
+# The last one changes no visible byte (the reply is still correct): only the sanitizer sees it.
+FUZZ_MUTANTS = [
+    ("frame.c", "if (byte > FRAME_MAX_PAYLOAD)", "if (byte > FRAME_MAX_PAYLOAD + 1)",
+     "fuzz: LEN bound off by one"),
+    ("frame.c", "if (byte > FRAME_MAX_PAYLOAD)", "if (byte > 255)",
+     "fuzz: LEN never checked (payload buffer overflow)"),
+    ("frame.c", "if (p->crc_rx != p->crc_calc) {", "if (0) {", "fuzz: CRC never checked"),
+    ("frame.c", "(uint32_t)(now_ms - p->last_ms) > FRAME_TIMEOUT_MS", "0",
+     "fuzz: no inter-byte timeout"),
+    ("cart.c", "if (!ok) return err(rtype, resp, CART_E_BAD_TAG);", "(void)ok;",
+     "fuzz: CONSUME tag never checked"),
+    ("cart.c", "        if (len != CART_CONSUME_LEN) {", "        if (0) {",
+     "fuzz: CONSUME length not checked"),
+    ("cart.c", "memcpy(resp + 1, c->cart_id, CART_ID_LEN);",
+     "memcpy(resp + 1, c->cart_id, CART_ID_LEN + 36u);",
+     "fuzz: PONG writes past the response buffer (reply still correct)"),
+]
+
+
+def run_fuzz_mutants() -> int:
+    """Each mutant: a scratch copy of host/ + the C core, mutated, fuzzed under ASan/UBSan."""
+    bad = 0
+    for fname, old, new, desc in FUZZ_MUTANTS:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = pathlib.Path(tmp)
+            shutil.copytree(ROOT / "host", t / "host",
+                            ignore=shutil.ignore_patterns(".build", "__pycache__"))
+            shutil.copytree(ROOT / "firmware" / "lib", t / "firmware" / "lib")
+            path = t / "firmware" / "lib" / "devcore" / fname
+            orig = path.read_text()
+            if orig.count(old) != 1:
+                print(f"STALE    {desc}: pattern not found exactly once in {fname}")
+                bad += 1
+                continue
+            path.write_text(orig.replace(old, new))
+            r = subprocess.run([sys.executable, str(t / "host" / "fuzz.py"), "--sanitize"],
+                               capture_output=True, text=True)
+            out = r.stdout + r.stderr
+            how = "sanitizer" if ("ERROR: AddressSanitizer" in out or "runtime error:" in out) else "reference model"
+            if r.returncode != 0:
+                print(f"KILLED   {desc}  (by the {how})")
+            else:
+                print(f"SURVIVED {desc}  <-- the fuzzer is missing something")
+                bad += 1
+    return bad
+
 
 def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
@@ -102,8 +150,10 @@ def main() -> int:
             else:
                 print(f"SURVIVED {desc}  <-- tests are missing something")
                 bad += 1
-        print(f"\n{len(MUTANTS) - bad}/{len(MUTANTS)} mutants handled as expected")
-        return 1 if bad else 0
+    fbad = run_fuzz_mutants() if sys.platform == "linux" else 0
+    total = len(MUTANTS) + (len(FUZZ_MUTANTS) if sys.platform == "linux" else 0)
+    print(f"\n{total - bad - fbad}/{total} mutants handled as expected")
+    return 1 if bad or fbad else 0
 
 
 if __name__ == "__main__":

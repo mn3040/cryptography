@@ -19,7 +19,7 @@ defaults:
 
 jobs:
   tests:
-    name: Unity (ASan/UBSan + simavr), firmware builds, pytest, attack suite
+    name: Unity (ASan/UBSan + simavr), firmware builds, pytest, attacks, fuzzer, stress
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -35,14 +35,19 @@ jobs:
           key: pio-${{ runner.os }}-${{ hashFiles('device-auth/firmware/platformio.ini') }}
       - run: pip install platformio pytest -r host/requirements.txt
       - run: bash scripts/test_all.sh
-      - name: Attack results table
+        env:
+          FUZZ_OUT: fuzz_results.md
+          STRESS_OUT: stress_results.md
+      - name: Attack, fuzz and stress results
         if: always()
         run: |
           python3 host/attacks.py --out attack_results.md || true
-          cat attack_results.md >> "$GITHUB_STEP_SUMMARY"
+          for f in attack_results.md fuzz_results.md stress_results.md; do
+            [ -f "$f" ] && { cat "$f"; echo; } >> "$GITHUB_STEP_SUMMARY"
+          done
 
   mutation:
-    name: Mutation testing (every planted bug must be caught)
+    name: Mutation testing (every planted bug must be caught, by the unit tests and the fuzzer)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

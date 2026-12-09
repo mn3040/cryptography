@@ -40,9 +40,10 @@ Silicon Labs CP210x driver before it shows up as a COM port.
 
 `bash scripts/test_all.sh` runs every test level that needs no hardware: Unity on the host
 under ASan/UBSan, the same Unity tests as AVR machine code in simavr, both firmware builds,
-pytest, and the attack suite on the simulated cartridge. CI
+pytest, the attack suite, the 2,000-message fuzzer (under ASan/UBSan) and the 1,000-job
+stress test on the simulated cartridge. CI
 ([`.github/workflows/device-auth.yml`](../.github/workflows/device-auth.yml)) runs it, plus
-mutation testing, on every push.
+mutation testing, on every push, and puts the attack, fuzz and stress tables in the run summary.
 
 ## Protocol
 
@@ -152,6 +153,96 @@ python host/printer.py --port COM9 provision CartDev1     # give the board its i
 board into the bootloader there and reads/writes EEPROM with PlatformIO's avrdude. `--out FILE`
 saves the results table.
 
+**Board run, 2026-12-09:** both images flashed in turn to the Circuit Playground Classic and
+attacked over the CP2102 link, with EEPROM read and written through the bootloader. The board
+gave the same matrix as the simulator: the baseline fell to all four attacks (5 jobs from one
+recording; a new cartridge from one stolen key; refilled 640 → 0; rolled back 900 → 200), and
+the design blocked replay, clone and tamper, detected rollback with the ledger, and fell to
+rollback without it (the known limit).
+
+## Fuzzing and stress testing (M6)
+
+### Frame fuzzer: `host/fuzz.py`
+
+2,000 corrupted messages, each one a genuine request (PING, CHALLENGE, or a CONSUME with a
+valid tag for a live session) damaged by one of 15 mutators: bit flips, byte changes,
+truncation, extra bytes, a wrong LEN, LEN over 64 with the bytes to match, a bad CRC,
+payload/length/type changes **with the CRC recomputed** (so they get past framing and reach
+the protocol logic), random garbage, noise before a good frame, repeated SOF bytes, a stall
+in mid-frame, and a damaged frame glued in front of a good one.
+
+The oracle is a reference model written from the spec (`frame.h`, `cart.h`), not from the C
+code: a frame parser and the cartridge's answer to each frame that gets through. After every
+message, the fuzzer checks:
+
+* the replies are exactly what the model predicts (no reply to a damaged frame, the right
+  ERROR code for a malformed or forged request, an AUTH whose tag verifies for a CHALLENGE);
+* nothing is ever accepted as a CONSUME;
+* a genuine PING still gets its PONG (the parser resynchronised);
+* a genuine CHALLENGE shows `used` unchanged (every case on the simulator, every 50 on the board).
+
+At the end, `used` must equal its starting value (2,000 attacks, 0 units spent), and the
+parser's own error counters (CRC, LEN, timeout, junk bytes) must equal the model's.
+
+On the simulator the bytes go through the real C parser and device core (`coresim.CFirmware`,
+the receive loop of `main.cpp` with a fake clock), and `--sanitize` builds them with
+AddressSanitizer + UBSan. The parser, the device context and the response buffer sit in
+malloc'd memory there, so one byte past any of them aborts the run. Seeded: the same seed sends
+the same mutations to the board, so a board failure can be replayed on the PC.
+
+| Simulator, seed 1 (CI) | |
+|---|---|
+| Corrupted messages | 2,000 |
+| Got through framing to the cartridge | 701 (467 answered ERROR, 234 PONG/AUTH as the model predicted) |
+| Accepted as CONSUME | 0 (used 110 before and after) |
+| Genuine PING after each message | 2,000 / 2,000 |
+| Parser counters vs. model | equal |
+| ASan / UBSan reports | none |
+
+`scripts/mutation_test.py` also plants 7 bugs for the fuzzer to find (LEN bound off by one,
+LEN never checked, CRC never checked, no timeout, CONSUME tag or length never checked, PONG
+writing past the response buffer). It finds all 7. The last one leaves every reply byte
+correct, and only the sanitizer catches it.
+
+What the fuzzer showed about the design (both match the spec, so they are documented here,
+not fixed):
+
+* **No backtracking.** After a bad LEN or CRC the parser looks for SOF after the bad frame;
+  it does not rescan bytes it has already taken. So a good frame that arrives right behind a
+  repeated SOF byte (`A5 A5 ...`) is lost, and the printer's retry recovers it.
+* **Half duplex.** The Arduino core's UART receive buffer is 64 bytes, and a request that needs
+  HMAC keeps the CPU busy for ~120 ms. A printer must wait for each reply before it sends the
+  next request. `link.py` does that; the fuzzer only lets the last frame of a case do slow work.
+
+### Stress test: `host/stress.py`
+
+Erases the cartridge, provisions it as CartDev1 and runs **1,000 full print jobs** of 1 unit
+(CHALLENGE → AUTH → CONSUME → CONSUMED, every tag verified) until it is exactly empty. Every
+job must move the counter by exactly 1 with no link timeout, and every session's Nk must be
+new. Every 100 jobs the EEPROM is dumped through the bootloader, which also resets the board.
+The dump is audited with an independent Python reading of `nv.c`'s record format: the newest
+MAC-valid record holds the expected `used`, and the boot count went up by exactly 1. Then a
+genuine AUTH must report the same `used`. At the end, job 1,001 must be refused with ERROR
+RANGE without changing anything. Afterwards the board is erased and provisioned again as
+CartDev1 (used = 0) unless `--keep` is given.
+
+On the simulator (CI) it passes: 1,000 jobs, 10 resets with audit (boot 1 → 11), 1,012
+sessions with 1,012 distinct nonces, job 1,001 refused. It catches a nonce that ignores the
+boot count (a repeat after the first reset) and a boot that loads the oldest record instead
+of the newest.
+
+```bash
+python host/fuzz.py --sanitize                    # simulator, ASan + UBSan (~1 s)
+python host/stress.py                             # simulator (~1 s)
+# On the board (secure image, provisioned; close any serial monitor on the USB port first):
+python host/fuzz.py --target board --uart COM9 --usb COM7 --out fuzz_board.md     # ~10-15 min
+python host/stress.py --target board --uart COM9 --usb COM7 --out stress_board.md # ~6 min, wipes EEPROM
+```
+
+With `--usb`, the fuzzer also reads the board's debug line before and after: the boot count
+must not change (no watchdog reset during the 2,000 messages), and the board's parser
+counters must match the model. Without `--usb` those two checks are skipped.
+
 ## Milestones
 
 | | | |
@@ -160,8 +251,8 @@ saves the results table.
 | M2 | CRC-16 framing, state-machine parser with timeouts | ✅ |
 | M3 | Challenge-response protocol over hardware UART, watchdog, power-on self-test | ✅ verified on the board |
 | M4 | MAC-verified, power-loss-safe EEPROM usage counter; key provisioned into EEPROM | ✅ verified on the board |
-| M5 | Insecure baseline + replay/clone/tamper/rollback attack suite | ✅ in simulation and CI; board run pending |
-| M6 | CI ✅, frame fuzzing, hardware-in-the-loop stress and fault injection, TEST_REPORT.md | partly |
+| M5 | Insecure baseline + replay/clone/tamper/rollback attack suite | ✅ verified on the board |
+| M6 | CI ✅, frame fuzzer (2,000 messages) ✅ and 1,000-job stress test ✅ in simulation and CI; board runs pending; TEST_REPORT.md | partly |
 | M7 | Logic-analyzer captures, protocol spec, STRIDE threat model, test plan | |
 
 **Hardware check (M3/M4), 2026-12-09:** firmware flashed to a Circuit Playground Classic

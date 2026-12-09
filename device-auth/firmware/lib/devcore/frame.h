@@ -64,6 +64,8 @@ uint8_t   fp_poll(frame_parser *p, uint32_t now_ms);
 /* Build a frame into out[]. Returns the frame size, or 0 if len is too big or out is too small. */
 size_t frame_encode(uint8_t type, const uint8_t *payload, uint8_t len, uint8_t *out, size_t out_cap);
 
+size_t fp_size(void);      /* sizeof(frame_parser), for host tests (ctypes) */
+
 #ifdef __cplusplus
 }
 #endif
