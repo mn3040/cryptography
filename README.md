@@ -49,6 +49,8 @@ The work demonstrates practical implementations of classical and modern cryptogr
 - **Python** — algorithm implementation  
 - **Jupyter Notebook** — interactive computation and visualization  
 - **C / PlatformIO / simavr** — embedded implementation (`device-auth/`)  
+- **Unity / pytest / GitHub Actions** — unit, simulator, attack and mutation tests in CI  
+- **avrdude** — EEPROM dump and restore for the hardware attacks  
 
 ---
 
@@ -57,6 +59,8 @@ The work demonstrates practical implementations of classical and modern cryptogr
 - Gained hands-on experience with number-theoretic algorithms  
 - Computed point groups, orders, and curve operations  
 - Used computational tools for algebraic structures in cryptography  
+- Built and attacked an authentication protocol on real hardware: replay, cloning, EEPROM
+  tampering and rollback against an insecure baseline, and what stops each one  
 
 ---
 
