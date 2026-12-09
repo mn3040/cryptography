@@ -38,7 +38,8 @@ request.
   | Restore an old EEPROM image | Broken | **Detected** by the printer |
 
 - **Tested at every level:** Unity tests under ASan/UBSan and in a cycle-accurate AVR simulator,
-  power cuts at every byte of every EEPROM write, mutation testing, and an independent Python
+  power cuts at every byte of every EEPROM write, a 2,000-message frame fuzzer checked against a
+  reference model, a 1,000-job stress test, mutation testing, and an independent Python
   implementation, all in GitHub Actions
 - **Visible on the bench:** the board's LED ring is a live ink gauge, and it flashes red with
   a buzz when it rejects a request
@@ -88,7 +89,7 @@ Full write-up, wiring and commands: **[`device-auth/README.md`](device-auth/READ
 |---|---|
 | Mathematics | **SageMath** (number theory, finite fields, elliptic curves), **Python**, **Jupyter** |
 | Embedded | **C**, **PlatformIO**, ATmega32u4, **avrdude** (EEPROM dump/restore for the attacks) |
-| Testing | **Unity**, **simavr**, **pytest**, mutation testing, **GitHub Actions** |
+| Testing | **Unity**, **simavr**, **pytest**, **AddressSanitizer/UBSan**, fuzzing, mutation testing, **GitHub Actions** |
 
 ---
 

@@ -17,7 +17,7 @@ shows what each defence is for: four attacks break it, and the real design stops
 | Speed (cycle-accurate simulator) | authenticate 118 ms, record usage 95 ms |
 | Firmware size | 20.8 KB flash, 918 B RAM (including the LED ring and buzzer feedback) |
 | Verified on the board | provisioning, authentication, 100-job runs, all four attacks (below) |
-| Tests | Unity on the host (ASan/UBSan) and in simavr, pytest against an independent Python implementation, power cuts at every EEPROM byte, mutation testing, attack suite: all in CI |
+| Tests | Unity on the host (ASan/UBSan) and in simavr, pytest against an independent Python implementation, power cuts at every EEPROM byte, mutation testing, attack suite, 2,000-message frame fuzzer, 1,000-job stress test: all in CI |
 
 | Attack (attacker holds the cartridge) | Insecure baseline | This design |
 |---|---|---|
@@ -28,7 +28,8 @@ shows what each defence is for: four attacks break it, and the real design stops
 
 **Contents:** [Hardware](#hardware-and-wiring) ·
 [Quick start](#quick-start) · [Testing](#testing) · [Design](#design) ·
-[Attacks](#attacks-insecure-baseline-vs-this-design-m5) · [Known limits](#known-limits) ·
+[Attacks](#attacks-insecure-baseline-vs-this-design-m5) ·
+[Fuzzing and stress](#fuzzing-and-stress-testing-m6) · [Known limits](#known-limits) ·
 [Layout](#repository-layout) · [Milestones](#milestones)
 
 ## Hardware and wiring
@@ -94,8 +95,10 @@ refuses a cartridge whose counter went backwards; `--baseline` talks to the inse
 | Firmware builds | the design and the insecure baseline both build for the board | `pio run -e device` / `-e device_insecure` |
 | pytest | the C core (via ctypes) against an independent Python printer: every byte of every MAC and EEPROM record | `python -m pytest host/tests` |
 | Attack suite | the attack matrix below, on the simulated cartridge | `python host/attacks.py` |
-| Mutation testing | 31 planted bugs (skipped nonce burn, unchecked MAC, ...) must each fail a test | `python scripts/mutation_test.py` |
-| Hardware | the same commands against the board | `printer.py`, `attacks.py --target board` |
+| Frame fuzzer | 2,000 corrupted messages through the C parser and core under ASan/UBSan, every reply checked against a reference model | `python host/fuzz.py --sanitize` |
+| Stress | 1,000 print jobs to empty, reset and EEPROM audit every 100 | `python host/stress.py` |
+| Mutation testing | 38 planted bugs (skipped nonce burn, unchecked MAC, buffer overrun, ...) must each fail a test or the fuzzer | `python scripts/mutation_test.py` |
+| Hardware | the same commands against the board | `printer.py`, `attacks.py`, `fuzz.py`, `stress.py` with `--target board` |
 
 ## Design
 
@@ -223,6 +226,90 @@ is printed as it happens; `-v` also shows every frame on the wire, `-q` only the
 `--out FILE` saves the table. A board run ends with the board provisioned as `CartDev1` under
 whichever build ran last.
 
+## Fuzzing and stress testing (M6)
+
+### Frame fuzzer: `host/fuzz.py`
+
+2,000 corrupted messages, each one a genuine request (PING, CHALLENGE, or a CONSUME with a
+valid tag for a live session) damaged by one of 15 mutators: bit flips, byte changes,
+truncation, extra bytes, a wrong LEN, LEN over 64 with the bytes to match, a bad CRC,
+payload/length/type changes **with the CRC recomputed** (so they get past framing and reach
+the protocol logic), random garbage, noise before a good frame, repeated SOF bytes, a stall
+in mid-frame, and a damaged frame glued in front of a good one.
+
+The oracle is a reference model written from the spec (`frame.h`, `cart.h`), not from the C
+code: a frame parser and the cartridge's answer to each frame that gets through. After every
+message, the fuzzer checks:
+
+* the replies are exactly what the model predicts (no reply to a damaged frame, the right
+  ERROR code for a malformed or forged request, an AUTH whose tag verifies for a CHALLENGE);
+* nothing is ever accepted as a CONSUME;
+* a genuine PING still gets its PONG (the parser resynchronised);
+* a genuine CHALLENGE shows `used` unchanged (every case on the simulator, every 50 on the board).
+
+At the end, `used` must equal its starting value (2,000 attacks, 0 units spent), and the
+parser's own error counters (CRC, LEN, timeout, junk bytes) must equal the model's.
+
+On the simulator the bytes go through the real C parser and device core (`coresim.CFirmware`,
+the receive loop of `main.cpp` with a fake clock), and `--sanitize` builds them with
+AddressSanitizer + UBSan. The parser, the device context and the response buffer sit in
+malloc'd memory there, so one byte past any of them aborts the run. Seeded: the same seed sends
+the same mutations to the board, so a board failure can be replayed on the PC.
+
+| Simulator, seed 1 (CI) | |
+|---|---|
+| Corrupted messages | 2,000 |
+| Got through framing to the cartridge | 701 (467 answered ERROR, 234 PONG/AUTH as the model predicted) |
+| Accepted as CONSUME | 0 (used 110 before and after) |
+| Genuine PING after each message | 2,000 / 2,000 |
+| Parser counters vs. model | equal |
+| ASan / UBSan reports | none |
+
+`scripts/mutation_test.py` also plants 7 bugs for the fuzzer to find (LEN bound off by one,
+LEN never checked, CRC never checked, no timeout, CONSUME tag or length never checked, PONG
+writing past the response buffer). It finds all 7. The last one leaves every reply byte
+correct, and only the sanitizer catches it.
+
+What the fuzzer showed about the design (both match the spec, so they are documented here,
+not fixed):
+
+* **No backtracking.** After a bad LEN or CRC the parser looks for SOF after the bad frame;
+  it does not rescan bytes it has already taken. So a good frame that arrives right behind a
+  repeated SOF byte (`A5 A5 ...`) is lost, and the printer's retry recovers it.
+* **Half duplex.** The Arduino core's UART receive buffer is 64 bytes, and a request that needs
+  HMAC keeps the CPU busy for ~120 ms. A printer must wait for each reply before it sends the
+  next request. `link.py` does that; the fuzzer only lets the last frame of a case do slow work.
+
+### Stress test: `host/stress.py`
+
+Erases the cartridge, provisions it as CartDev1 and runs **1,000 full print jobs** of 1 unit
+(CHALLENGE → AUTH → CONSUME → CONSUMED, every tag verified) until it is exactly empty. Every
+job must move the counter by exactly 1 with no link timeout, and every session's Nk must be
+new. Every 100 jobs the EEPROM is dumped through the bootloader, which also resets the board.
+The dump is audited with an independent Python reading of `nv.c`'s record format: the newest
+MAC-valid record holds the expected `used`, and the boot count went up by exactly 1. Then a
+genuine AUTH must report the same `used`. At the end, job 1,001 must be refused with ERROR
+RANGE without changing anything. Afterwards the board is erased and provisioned again as
+CartDev1 (used = 0) unless `--keep` is given.
+
+On the simulator (CI) it passes: 1,000 jobs, 10 resets with audit (boot 1 → 11), 1,012
+sessions with 1,012 distinct nonces, job 1,001 refused. It catches a nonce that ignores the
+boot count (a repeat after the first reset) and a boot that loads the oldest record instead
+of the newest.
+
+```bash
+python host/fuzz.py --sanitize                    # simulator, ASan + UBSan (~1 s)
+python host/stress.py                             # simulator (~1 s)
+# On the board (secure image, provisioned; close any serial monitor on the USB port first;
+# slide the mute switch unless you want ~470 rejection buzzes):
+python host/fuzz.py --target board --uart COM9 --usb COM7 --out fuzz_board.md     # ~10-15 min
+python host/stress.py --target board --uart COM9 --usb COM7 --out stress_board.md # ~6 min, wipes EEPROM
+```
+
+With `--usb`, the fuzzer also reads the board's debug line before and after: the boot count
+must not change (no watchdog reset during the 2,000 messages), and the board's parser
+counters must match the model. Without `--usb` those two checks are skipped.
+
 ## Known limits
 
 These are limits of a general-purpose MCU, not bugs; production hardware closes them with a
@@ -259,7 +346,8 @@ host/
   devproto.py      framing;  link.py: request/response over pyserial
   printer.py       command-line printer
   attacks.py       M5 attack suite (simulated or on the board)
-  coresim.py       the C core via ctypes, on a power-cuttable fake EEPROM
+  fuzz.py          M6 frame fuzzer;  stress.py: M6 1,000-job stress test
+  coresim.py       the C core via ctypes, on a power-cuttable fake EEPROM; CFirmware = main.cpp's receive loop
   tests/           pytest suite
 scripts/           test_all.sh, mutation_test.py
 ```
@@ -273,7 +361,7 @@ scripts/           test_all.sh, mutation_test.py
 | M3 | Challenge-response protocol over hardware UART, watchdog, power-on self-test | ✅ verified on the board |
 | M4 | MAC-verified, power-loss-safe EEPROM usage counter; key provisioned into EEPROM | ✅ verified on the board |
 | M5 | Insecure baseline + replay/clone/tamper/rollback attack suite | ✅ verified on the board, pinned in CI |
-| M6 | CI ✅, frame fuzzing, hardware-in-the-loop stress and fault injection, TEST_REPORT.md | in progress |
+| M6 | CI ✅, frame fuzzer (2,000 messages) ✅ and 1,000-job stress test ✅ in simulation and CI; board runs pending; TEST_REPORT.md | in progress |
 | M7 | Logic-analyzer captures, protocol spec, STRIDE threat model, test plan | |
 
 ## Learning log

@@ -108,3 +108,5 @@ size_t frame_encode(uint8_t type, const uint8_t *payload, uint8_t len, uint8_t *
     out[4 + len] = (uint8_t)crc;
     return n;
 }
+
+size_t fp_size(void) { return sizeof(frame_parser); }
