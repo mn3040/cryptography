@@ -34,9 +34,15 @@ python host/printer.py --port /dev/ttyUSB0 loop 100
 pio device monitor -d firmware                        # debug status on the board's own USB port
 ```
 
+On Windows PowerShell, run the commands one at a time (no `&&`), use `python -m platformio`
+if `pio` is not on the PATH, and use COM ports (`--port COM9`). A CP2102 adapter needs the
+Silicon Labs CP210x driver before it shows up as a COM port.
+
 `bash scripts/test_all.sh` runs every test level that needs no hardware: Unity on the host
-under ASan/UBSan, the same Unity tests as AVR machine code in simavr, the firmware build, and
-pytest.
+under ASan/UBSan, the same Unity tests as AVR machine code in simavr, both firmware builds,
+pytest, and the attack suite on the simulated cartridge. CI
+([`.github/workflows/device-auth.yml`](../.github/workflows/device-auth.yml)) runs it, plus
+mutation testing, on every push.
 
 ## Protocol
 
@@ -88,7 +94,8 @@ EEPROM 0x000  identity  "CPv1" | cart_id(8) | key(32) | crc16
   Caterina bootloader can, so can ISP) can restore an older image, or corrupt the newest
   records so an older genuine one is used. Only monotonic storage the attacker cannot rewrite
   (secure-element counter, OTP fuses) stops this; a printer remembering the highest `used`
-  per cart_id is a partial mitigation (M5 demonstrates the attack).
+  per cart_id is a partial mitigation: `printer.py --ledger`. M5 demonstrates both the
+  attack and the mitigation.
 * **Key readable.** The key is now per device and out of the firmware and git, but EEPROM is
   readable through the bootloader and ISP. Production keeps it in a secure element.
 * **Provisioning in clear.** PROVISION carries the key unencrypted: a factory step on a trusted
@@ -97,17 +104,69 @@ EEPROM 0x000  identity  "CPv1" | cart_id(8) | key(32) | crc16
   fuse should be on (check with avrdude; the bootloader cannot change fuses). The MAC and
   read-back catch a corrupted record either way.
 
+## Attacks: insecure baseline vs. this design (M5)
+
+To show the defences do something, the repo also builds a deliberately **insecure baseline**
+(`-DDC_INSECURE`; firmware env `device_insecure`, PONG version 0). It is the same product with
+four classic mistakes, each marked `BASELINE FLAW` in the code:
+
+| # | Baseline flaw | Where | Defence in this design |
+|---|---|---|---|
+| 1 | AUTH and CONSUMED tags do not cover the printer nonce Np | `cart.c` | Np in every cartridge tag |
+| 2 | Counter records' MAC is never checked | `nv.c` | record MAC, fail closed |
+| 3 | One global key in every cartridge | factory (`cartproto.global_key`) | key diversified per cart_id |
+| 4 | Printer remembers nothing about cartridges | printer | per-cartridge high-water mark (`--ledger`) |
+
+`host/attacks.py` runs four attacks against either build, on the simulated C core or on the
+board. Attacker model: the cartridge is in the attacker's hands (EEPROM readable and writable
+through the bootloader, as an attacker with the cartridge really can), they can record and inject
+anything on the UART and build an emulator, and they do not have the printer's master secret.
+
+| Attack | What the attacker does | Baseline | This design |
+|---|---|---|---|
+| Replay | Records one genuine print job, replays it from an emulator | **Broken**: 5 jobs from one recording, the real counter never moves | **Blocked**: AUTH tag covers the fresh Np |
+| Clone | Reads the key out of one cartridge's EEPROM and builds new cartridges | **Broken**: a new cart_id with used = 0 is accepted | **Blocked**: a new cart_id fails (diversified keys); a copy of the same cart_id is caught by the ledger |
+| Tamper | Sets `used` to 0 in every counter record with a hex editor | **Broken**: refilled 640 → 0 | **Blocked**: no record verifies, cartridge refuses to work |
+| Rollback | Writes back a genuine EEPROM image taken when the cartridge was fuller | **Broken**: 900 → 200 | **Detected** by the printer's ledger |
+| Rollback, printer without ledger | same | | **Broken** (known limit, below) |
+
+`host/tests/test_attacks.py` pins this whole table in CI: every attack must break the baseline
+(so the attack is real) and must fail against the design.
+
+Rollback is *detected*, not *blocked*: every record in the old image is genuine, so the
+cartridge cannot tell, and a printer that has never seen this cartridge accepts it. Blocking it
+needs a counter the attacker cannot rewind (secure-element counter, OTP fuses); this is part of
+the planned RP2040 work.
+
+```bash
+python host/attacks.py                     # simulated cartridge, both builds (~1 s)
+# On the board (wipes its EEPROM; close any serial monitor on the board's USB port first):
+cd firmware && pio run -e device_insecure -t upload && cd ..
+python host/attacks.py --target board --profile baseline --uart COM9 --usb COM7
+cd firmware && pio run -e device -t upload && cd ..
+python host/attacks.py --target board --profile secure --uart COM9 --usb COM7
+python host/printer.py --port COM9 provision CartDev1     # give the board its identity back
+```
+
+`--uart` is the adapter (protocol), `--usb` is the board's own port: the script resets the
+board into the bootloader there and reads/writes EEPROM with PlatformIO's avrdude. `--out FILE`
+saves the results table.
+
 ## Milestones
 
 | | | |
 |---|---|---|
 | M1 | SHA-256 + HMAC-SHA-256, RFC 4231 / FIPS 180-4 tests | ✅ |
 | M2 | CRC-16 framing, state-machine parser with timeouts | ✅ |
-| M3 | Challenge-response protocol over hardware UART, watchdog, power-on self-test | ✅ (needs the board for the hardware check) |
-| M4 | MAC-verified, power-loss-safe EEPROM usage counter; key provisioned into EEPROM | ✅ (needs the board for the hardware check) |
-| M5 | Insecure baseline + replay/clone/rollback/tamper attack suite | |
-| M6 | CI, frame fuzzing, hardware-in-the-loop stress and fault injection, TEST_REPORT.md | |
+| M3 | Challenge-response protocol over hardware UART, watchdog, power-on self-test | ✅ verified on the board |
+| M4 | MAC-verified, power-loss-safe EEPROM usage counter; key provisioned into EEPROM | ✅ verified on the board |
+| M5 | Insecure baseline + replay/clone/tamper/rollback attack suite | ✅ in simulation and CI; board run pending |
+| M6 | CI ✅, frame fuzzing, hardware-in-the-loop stress and fault injection, TEST_REPORT.md | partly |
 | M7 | Logic-analyzer captures, protocol spec, STRIDE threat model, test plan | |
+
+**Hardware check (M3/M4), 2026-12-09:** firmware flashed to a Circuit Playground Classic
+(14,576 B flash, 810 B RAM); power-on self-test PASS; over a CP2102 USB-to-UART adapter at
+38400 8N1, `provision`, `auth`, `print 5` and `loop 100` all succeeded.
 
 M4 fixed the M3 limits: the usage counter survives power-up, the key is no longer compiled
 into flash, and the boot counter can no longer be torn by a power cut.

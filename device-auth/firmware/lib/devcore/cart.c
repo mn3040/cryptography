@@ -123,6 +123,9 @@ static uint8_t on_challenge(cart_ctx *c, const uint8_t *req, uint8_t *rtype, uin
     memcpy(p, c->nk, CART_NONCE_LEN);     p += CART_NONCE_LEN;
 
     tag_start(&h, &c->k_auth, DIR_AUTH);
+#ifdef DC_INSECURE
+    if (0)   /* BASELINE FLAW 1: tag not bound to Np, so a recorded AUTH replays forever */
+#endif
     hmac_sha256_update(&h, c->np, CART_NONCE_LEN);
     hmac_sha256_update(&h, resp, CART_ID_LEN + 4u + CART_NONCE_LEN);   /* cart_id|used|Nk */
     tag_finish(&h, p);
@@ -167,6 +170,9 @@ static uint8_t on_consume(cart_ctx *c, const uint8_t *req, uint8_t *rtype, uint8
 
     dc_store_be32(resp, c->used);
     tag_start(&h, &c->k_auth, DIR_ACK);
+#ifdef DC_INSECURE
+    if (0)   /* BASELINE FLAW 1, again: a recorded CONSUMED replays too */
+#endif
     hmac_sha256_update(&h, c->np, CART_NONCE_LEN);
     hmac_sha256_update(&h, c->cart_id, CART_ID_LEN);
     hmac_sha256_update(&h, resp, 4);
