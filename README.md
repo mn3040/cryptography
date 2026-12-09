@@ -30,12 +30,21 @@ The work demonstrates practical implementations of classical and modern cryptogr
 - ECM-style (Elliptic Curve Method) factorization concepts  
 - Observations on algorithmic efficiency and runtime scaling  
 
+### **5. Applied: Cartridge Authentication on a Microcontroller (`device-auth/`)**
+- HMAC-SHA-256 challenge-response between a PC "printer" and an ATmega32u4 "cartridge"
+- SHA-256 / HMAC written from scratch in C, checked against FIPS 180-4 / RFC 4231 vectors
+- Key diversification and purpose keys (NIST SP 800-108r1), domain separation, nonces
+- MAC-verified, power-loss-safe usage counter in EEPROM
+- Tested on the host, in a cycle-accurate AVR simulator, by mutation testing, and against an
+  independent Python implementation. See [`device-auth/README.md`](device-auth/README.md).
+
 ---
 
 ## 🛠️ **Tech Stack**
 - **SageMath** — number theory, finite fields, elliptic curves  
 - **Python** — algorithm implementation  
 - **Jupyter Notebook** — interactive computation and visualization  
+- **C / PlatformIO / simavr** — embedded implementation (`device-auth/`)  
 
 ---
 
