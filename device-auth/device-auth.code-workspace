@@ -1,0 +1,29 @@
+{
+  // Open this file in VS Code (File > Open Workspace from File...).
+  // "firmware" is listed as its own folder so the PlatformIO extension finds platformio.ini.
+  "folders": [
+    { "name": "device-auth", "path": "." },
+    { "name": "firmware (PlatformIO)", "path": "firmware" }
+  ],
+  "settings": {
+    "python.testing.pytestEnabled": true,
+    "python.testing.pytestArgs": ["host/tests"],
+    "files.exclude": { "**/.pio": true, "**/__pycache__": true, "host/.build": true }
+  },
+  "extensions": {
+    "recommendations": ["platformio.platformio-ide", "ms-python.python"]
+  },
+  "tasks": {
+    "version": "2.0.0",
+    "tasks": [
+      {
+        "label": "Regression: run all tests",
+        "type": "shell",
+        "command": "bash scripts/test_all.sh",
+        "options": { "cwd": "${workspaceFolder:device-auth}" },
+        "group": { "kind": "test", "isDefault": true },
+        "problemMatcher": []
+      }
+    ]
+  }
+}
