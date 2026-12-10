@@ -1,0 +1,14 @@
+# Jupyter / SageMath
+.ipynb_checkpoints/
+*.sage.py
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
