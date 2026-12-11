@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Device-auth project summary</title>
+<meta name="claude:search" content="A one-page portfolio summary of an embedded security project: HMAC-SHA-256 challenge-response cartridge authentication written in C for an ATmega32u4 microcontroller. It shows a logic-analyzer style timing trace of one print job, the protocol and key hierarchy, an attack table comparing an insecure baseline with the design, test results from simulation and the board, and known limits. Black and white with a mint accent field, like a project case study or engineering one-pager.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&family=JetBrains+Mono:wght@400&display=swap">
+<style>
+/* VOICE work: an engineering case study for a hiring reader, exact and calm
+   IDEA a logic-analyzer capture: the project told as bytes on two wires at true time scale
+   PICTURE one print job on the UART, request and reply lanes, with the cartridge's HMAC and EEPROM work between
+   COLOUR monochrome plus one: black, white, a mint field for the result; night black with mint ink
+   TYPE Space Grotesk 700 display, Inter text, JetBrains Mono for wire bytes only
+   LAYOUT laptop: mint result field left, trace right; then bands of text beside tables. Phone: title, trace, figures */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b0b0b);--ink:light-dark(#0b0b0b,#f2f2f2);--mute:light-dark(#555,#a3a3a3);--rule:light-dark(#dcdcdc,#2c2c2c);--mint:light-dark(#b8f5d0,#123524);--mintink:light-dark(#0b0b0b,#b8f5d0);--soft:light-dark(#f4f4f4,#161616);--hot:light-dark(#0b0b0b,#b8f5d0)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+a{color:inherit;text-underline-offset:3px}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:700;letter-spacing:-.02em;line-height:1.05;text-wrap:balance;margin:0}
+h1{font-size:clamp(32px,4.4vw,50px)}
+h2{font-size:clamp(24px,2.6vw,32px);margin-bottom:14px}
+h3{font-size:18px;margin:22px 0 6px;letter-spacing:-.01em}
+p{margin:0 0 12px;max-width:68ch}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13.5px}
+code{overflow-wrap:anywhere}
+pre{overflow-x:auto;background:var(--soft);border:1px solid var(--rule);padding:14px 16px;margin:0 0 12px;line-height:1.5}
+.band{padding:clamp(28px,4vw,60px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.top{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr)}
+.lead{background:var(--mint);color:var(--mintink);padding:clamp(28px,4vw,56px) max(4vw,16px);display:flex;flex-direction:column;gap:18px}
+.lead p{font-size:17px}
+.big{font-family:"Space Grotesk",sans-serif;font-weight:700;font-size:clamp(60px,9vw,104px);line-height:.9;letter-spacing:-.04em}
+.bigl{font-size:16px;font-weight:600;max-width:24ch}
+.links{display:flex;flex-wrap:wrap;gap:10px;margin-top:auto}
+.links a{border:1.5px solid currentColor;padding:10px 14px;min-height:44px;display:inline-flex;align-items:center;text-decoration:none;font-weight:600}
+.links a:hover,.links a:focus-visible{background:var(--mintink);color:var(--mint);outline:none}
+.trace{padding:clamp(24px,3.4vw,48px) max(4vw,16px);display:flex;flex-direction:column;gap:18px}
+.trace h2{font-size:22px;margin:0}
+.trace .sub{color:var(--mute);font-size:14px;margin:0}
+.job{display:grid;gap:10px}
+.job h3{margin:6px 0 2px;font-size:15px}
+.lane{display:grid;grid-template-columns:8.5em minmax(0,1fr);align-items:center;gap:10px}
+.lane>span{font-size:13px;color:var(--mute);white-space:nowrap}
+.wire{position:relative;height:46px;border-bottom:1.5px solid var(--ink)}
+.wire.cpu{border-bottom:1px dashed var(--rule)}
+.seg{position:absolute;bottom:0;height:26px;display:flex;align-items:center;justify-content:center;font-size:12px;white-space:nowrap;overflow:visible}
+.seg.tx{background:var(--ink);color:var(--bg);min-width:6px}
+.seg.tx b{position:absolute;bottom:30px;left:0;color:var(--ink);font-weight:600;font-family:"JetBrains Mono",monospace;font-size:12px}
+.seg.rx b{left:auto;right:0}
+.seg.work{background:repeating-linear-gradient(135deg,var(--mint) 0 6px,color-mix(in srgb,var(--mint) 55%,var(--bg)) 6px 12px);color:var(--mintink);border:1px solid color-mix(in srgb,var(--ink) 25%,transparent);overflow:hidden}
+.seg.loop{background:var(--soft);border:1px solid var(--rule)}
+.axis{position:relative;height:20px;margin-left:calc(8.5em + 10px);font-size:12px;color:var(--mute)}
+.axis i{position:absolute;top:0;font-style:normal;transform:translateX(-50%);white-space:nowrap}
+.axis i::before{content:"";position:absolute;left:50%;top:-6px;height:5px;border-left:1px solid var(--mute)}
+.lat{font-size:14px;margin:4px 0 0 calc(8.5em + 10px)}
+.lat strong{font-family:"Space Grotesk",sans-serif;font-size:18px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(10.5em,1fr));gap:0;border-top:1.5px solid var(--ink);border-bottom:1px solid var(--rule)}
+.figs div{padding:16px 14px 14px 0}
+.figs b{display:block;font-family:"Space Grotesk",sans-serif;font-size:clamp(26px,3vw,34px);line-height:1;letter-spacing:-.03em;white-space:nowrap}
+.figs span{font-size:14px;color:var(--mute)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:start}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px 9px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;border-bottom:1.5px solid var(--ink);font-size:14px}
+td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.res{font-weight:700;white-space:nowrap}
+.res.ok{background:var(--mint);color:var(--mintink);padding:2px 7px}
+.res.bad{text-decoration:line-through;text-decoration-thickness:2px}
+.note{font-size:14px;color:var(--mute)}
+ul{padding-left:1.2em;margin:0 0 12px;max-width:68ch}
+li{margin-bottom:6px}
+.alt{background:var(--soft)}
+.next{border-left:6px solid var(--mint);padding-left:16px}
+footer{border-top:1.5px solid var(--ink)}
+footer p{max-width:none;font-size:14px;color:var(--mute)}
+@media(max-width:900px){.top{grid-template-columns:minmax(0,1fr)}.trace{order:2}.lead{order:1}.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.lane{grid-template-columns:minmax(0,1fr);gap:2px}.axis,.lat{margin-left:0}table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;color:var(--mute)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:no-preference){.seg.work,.seg.loop{animation:grow .7s ease-out both}@keyframes grow{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="top">
+  <div class="lead">
+    <h1>Cartridge authentication on an 8-bit microcontroller</h1>
+    <p>A printer cartridge, played by an ATmega32u4 board, proves it is genuine with HMAC-SHA-256 challenge-response over a real UART, and ink is counted down only on an authenticated, single-use request. Everything is written in C from scratch, attacked on the bench, and tested at every level in CI.</p>
+    <div><div class="big">4 of 4</div><div class="bigl">attacks that break the insecure baseline are stopped by the design: 3 blocked, 1 detected</div></div>
+    <div class="links">
+      <a href="https://github.com/mn3040/cryptography/tree/main/device-auth">Source and full write-up</a>
+      <a href="https://github.com/mn3040/cryptography/blob/main/device-auth/TEST_REPORT.md">Test report</a>
+      <a href="https://github.com/mn3040/cryptography/blob/main/device-auth/docs/THREAT_MODEL.md">Threat model</a>
+    </div>
+  </div>
+  <section class="trace" aria-label="Timing of one print job on the wire">
+    <div>
+      <h2>One print job, as the logic analyzer saw it</h2>
+      <p class="sub">Captured on the board at 38,400 baud. Both jobs share one time scale; frame lengths are their bytes on the wire.</p>
+    </div>
+    <div id="jobs"></div>
+    <p class="note">Every tag verified on the wire; a replayed CONSUME got ERROR NO_SESSION; a PING with a broken CRC got no reply. All 190 captured bytes matched the printer's transcript.</p>
+  </section>
+</header>
+
+<section class="band">
+  <div class="wrap figs">
+    <div><b>20.9 KB</b><span>flash, 1,046 B RAM, on a 28 KB / 2.5 KB part</span></div>
+    <div><b>2,000</b><span>fuzzed frames on the board, 0 accepted as CONSUME</span></div>
+    <div><b>1,000</b><span>print jobs to empty, 1,012 sessions, no nonce repeated</span></div>
+    <div><b>38 / 38</b><span>planted bugs caught by mutation testing</span></div>
+    <div><b>91</b><span>pytest cases against an independent Python printer</span></div>
+  </div>
+</section>
+
+<section class="band" id="design">
+  <div class="wrap two">
+    <div>
+      <h2>Every tag is bound to a fresh nonce, a direction and a purpose</h2>
+      <p>The printer's random nonce <code>Np</code> makes each answer fresh, so a recording is worthless. The cartridge's nonce <code>Nk</code> makes each CONSUME single use: any CONSUME, valid or not, burns it. A label and direction byte stop a tag made for one message from passing as another, which closes reflection.</p>
+      <h3>Keys: one cartridge stolen is one cartridge cloned</h3>
+      <p>Each cartridge key is derived from a printer-only master and the cartridge's ID, then split into purpose keys (authenticate, write, nonce, storage) so no key does two jobs, following NIST SP 800-108r1. Tags are compared in constant time.</p>
+      <h3>A usage counter that survives power cuts and fails closed</h3>
+      <p>Usage lives in an 8-slot EEPROM ring of MAC'd records. A commit writes the next slot and reads it back, so a cut at any byte leaves the old value or the new one; this is tested by cutting power at every byte. If no record verifies, the cartridge refuses to work: erasing the counter is not a refill.</p>
+    </div>
+    <div>
+      <pre aria-label="Protocol messages">P → C  CHALLENGE  Np
+C → P  AUTH       cart_id | used | Nk |
+                  HMAC(K_auth,  01|Np|cart_id|used|Nk)
+P → C  CONSUME    delta |
+                  HMAC(K_write, 02|Nk|cart_id|used|delta)
+C → P  CONSUMED   used' |
+                  HMAC(K_auth,  03|Np|cart_id|used')</pre>
+      <pre aria-label="Key hierarchy">master ──HMAC "CART-DIV-v1"|cart_id──► K_cart
+K_cart ──HMAC "CART-KDF-v1"|purpose──► K_auth
+                                       K_write
+                                       K_nonce
+                                       K_store</pre>
+      <p class="note">All MACs carry the label "CART-AUTH-v1" and are truncated to 128 bits. Frames are <code>SOF | type | len | payload | CRC-16</code>; the CRC only catches line noise.</p>
+    </div>
+  </div>
+</section>
+
+<section class="band alt" id="attacks">
+  <div class="wrap two">
+    <div>
+      <h2>Four attacks break a naive build; the design stops all four</h2>
+      <p>To show each defence does something, the same product is also built with four classic mistakes: tags that skip the printer's nonce, a counter MAC that is never checked, one global key in every cartridge, and a printer that remembers nothing.</p>
+      <p>The attacker holds the cartridge: they can read and write its EEPROM through the bootloader, record and inject anything on the UART, and build an emulator. They do not have the printer's master secret.</p>
+      <p class="note">Run on the board on 2026-12-09 with the same results as in simulation. A CI test pins the table: each attack must break the baseline and fail against the design.</p>
+    </div>
+    <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>Attack</th><th>Insecure baseline</th><th>This design</th></tr></thead>
+        <tbody id="atk"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="testing">
+  <div class="wrap two">
+    <div>
+      <h2>Tested in simulation, then again on the board</h2>
+      <p>The C core runs unchanged on the PC, in a cycle-accurate AVR simulator and on the chip, so every level runs in CI and the same commands run against the board.</p>
+      <h3>What only the board could find</h3>
+      <p>The first fuzzer run on the board reset the chip at case 7. When the PC stopped reading the board's USB port, the debug line blocked up to 250 ms per character and tripped the 1 s watchdog. The simulator has no USB stack, so it could not see this. The fix sends the line only as fast as the endpoint has room and drops it after 500 ms; the board re-test passed.</p>
+      <p>The logic-analyzer capture also corrected two timing predictions in the spec: CONSUMED took 251 ms, not the 190 ms estimated, because the estimate left out the HMAC of the EEPROM record; and the main loop adds up to 7 ms before any reply.</p>
+    </div>
+    <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>Level</th><th>What it checks</th></tr></thead>
+        <tbody id="lvl"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band alt" id="limits">
+  <div class="wrap two">
+    <div>
+      <h2>Known limits are the hardware's, and they set the next phase</h2>
+      <ul>
+        <li><strong>Rollback is detected, not blocked.</strong> A MAC proves who wrote a record, not when. Restoring an older genuine EEPROM image is caught only by a printer that has seen the cartridge before.</li>
+        <li><strong>The key is readable.</strong> It is per device and kept out of the firmware and git, but the bootloader and ISP can read EEPROM.</li>
+        <li><strong>Provisioning is in clear.</strong> The key is sent once, unencrypted, on a trusted bench; the board refuses a second PROVISION.</li>
+        <li><strong>No side-channel or glitch testing.</strong> Out of scope on this MCU and listed as a residual risk.</li>
+      </ul>
+    </div>
+    <div class="next">
+      <h3>Next: an RP2040 cartridge with storage the attacker cannot rewind</h3>
+      <p>Moving the cartridge to an RP2040 paired with a secure element (ATECC608B) closes the residual risks in the threat model: a monotonic hardware counter turns rollback from detected into blocked, and the key moves into the secure element, where the bootloader cannot read it.</p>
+      <p>The plan is to rerun the same attack suite and keep the table honest: rollback must move from "detected" to "blocked" with no printer ledger.</p>
+    </div>
+  </div>
+</section>
+
+<footer class="band">
+  <div class="wrap">
+    <p>Built with C, PlatformIO, Unity, simavr, Python, pytest, AddressSanitizer and UBSan, GitHub Actions, avrdude and PulseView. Hardware: Adafruit Circuit Playground Classic (ATmega32u4 at 8 MHz), CP2102 USB-to-UART adapter, 24 MHz FX2 logic analyzer. Development keys in the repository are toys by design.</p>
+  </div>
+</footer>
+
+<script>
+{
+  const BYTE = 10 / 38400 * 1000;           // ms per byte at 8N1
+  const fr = n => (n + 5) * BYTE;           // SOF, type, len, payload, CRC-16
+  const SPAN = 270;
+  const jobs = [
+    {name: 'Authenticate', req: ['CHALLENGE', fr(16)], rep: ['AUTH', fr(44)], lat: 127.3,
+     work: [['HMAC tag', 118], ['loop', 9.3]]},
+    {name: 'Record usage', req: ['CONSUME', fr(18)], rep: ['CONSUMED', fr(20)], lat: 251.1,
+     work: [['verify + sign tags', 95], ['record MAC', 47], ['EEPROM', 95], ['loop', 14.1]]}
+  ];
+  const pc = v => (v / SPAN * 100).toFixed(3) + '%';
+  const html = jobs.map(j => {
+    const t0 = j.req[1];
+    let x = t0;
+    const work = j.work.map(([l, d]) => {
+      const s = `<div class="seg ${l === 'loop' ? 'loop' : 'work'}" style="left:${pc(x)};width:${pc(d)}" title="${l}: ${d} ms">${l === 'loop' ? '' : l}</div>`;
+      x += d; return s;
+    }).join('');
+    const r0 = t0 + j.lat;
+    return `<div class="job"><h3>${j.name}</h3>
+      <div class="lane"><span>Printer → cartridge</span><div class="wire"><div class="seg tx" style="left:0;width:${pc(j.req[1])}"><b>${j.req[0]}</b></div></div></div>
+      <div class="lane"><span>Cartridge CPU</span><div class="wire cpu">${work}</div></div>
+      <div class="lane"><span>Cartridge → printer</span><div class="wire"><div class="seg tx rx" style="left:${pc(r0)};width:${pc(j.rep[1])}"><b>${j.rep[0]}</b></div></div></div>
+      <p class="lat">Request to reply <strong>${j.lat} ms</strong></p></div>`;
+  }).join('');
+  const ticks = [0, 50, 100, 150, 200, 250].map(t => `<i style="left:${pc(t)}">${t}${t === 250 ? ' ms' : ''}</i>`).join('');
+  document.getElementById('jobs').innerHTML = html + `<div class="axis">${ticks}</div>`;
+
+  const atk = [
+    ['Replay a recorded print job', '5 jobs from one recording', 'Blocked', 'the AUTH tag covers the fresh Np'],
+    ['Clone from a key read out of EEPROM', 'new cart_id accepted, used = 0', 'Blocked', 'per-cartridge keys; a same-ID copy is caught by the printer'],
+    ['Edit the counter in EEPROM', 'refilled 640 → 0', 'Blocked', 'no record verifies; the cartridge fails closed'],
+    ['Write back an old EEPROM image', 'rolled back 900 → 200', 'Detected', 'the printer remembers the highest count it saw']
+  ];
+  document.getElementById('atk').innerHTML = atk.map(a =>
+    `<tr><td>${a[0]}</td><td><span class="res bad">Broken</span><br><span class="note">${a[1]}</span></td><td><span class="res ok">${a[2]}</span><br><span class="note">${a[3]}</span></td></tr>`).join('');
+
+  const lvl = [
+    ['Unity on the PC', 'FIPS 180-4 and RFC 4231 vectors, framing, protocol, a power cut at every EEPROM byte, under ASan and UBSan'],
+    ['Unity in simavr', 'the same tests as AVR machine code, cycle accurate: 16-bit int, PROGMEM, stack size'],
+    ['pytest', 'every byte of every MAC and EEPROM record against a printer written separately in Python'],
+    ['Frame fuzzer', '15 mutators, including corrupted payloads with the CRC recomputed so they reach the protocol logic, checked against a model written from the spec'],
+    ['Stress', 'full jobs until empty, with an EEPROM dump and audit every 100 jobs; job 1,001 must be refused'],
+    ['Mutation testing', 'planted bugs such as a skipped nonce burn or an unchecked MAC must each fail a test'],
+    ['Logic analyzer', 'UART decoded from the raw signal, not the analyzer’s decoder, and checked against the spec']
+  ];
+  document.getElementById('lvl').innerHTML = lvl.map(l => `<tr><td><strong>${l[0]}</strong></td><td>${l[1]}</td></tr>`).join('');
+}
+</script>
+</body>
+</html>
