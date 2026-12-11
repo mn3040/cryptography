@@ -200,3 +200,41 @@ def test_too_slow_sample_rate_is_named(sim, tmp_path):
     res = decode(_pulseview_vcd(tmp_path / "slow2.vcd", d / "w.csv", 40e3, comment=False))
     assert not res.ok
     assert any("sample rate is too low" in x for x in res.errors)
+
+
+def _triggered(path, src):
+    """src's capture as an analyzer triggered on channel 0's first falling edge records it:
+    the recording starts inside the first start bit, with channel 0 already low."""
+    sigs = la.read_transitions_csv(src)
+    t0 = sigs["Channel 0"].times[0]
+    chans = {}
+    for n, s in sigs.items():
+        chans[n] = [(t - t0, v) for t, v in zip(s.times, s.levels) if t > t0]
+    rows = sorted((t, n, v) for n in chans for t, v in chans[n])
+    cur = {"Channel 0": 0, "Channel 1": 1}
+    out = ["Time [s],Channel 0,Channel 1", "0.000000000,0,1"]
+    for t, n, v in rows:
+        cur[n] = v
+        out.append(f"{t:.9f},{cur['Channel 0']},{cur['Channel 1']}")
+    path.write_text("\n".join(out) + "\n")
+    return path
+
+
+def test_capture_triggered_on_the_first_byte(sim, tmp_path):
+    """Found on the bench: PulseView triggered on D0's falling edge starts mid start bit."""
+    d, t = sim
+    res = decode(_triggered(tmp_path / "trig.csv", d / "w.csv"), t)
+    assert res.ok, (res.errors, [e.errors for e in res.exchanges])
+    assert res.exchanges[0].req.raw == dp.encode(cp.T_PING)
+
+
+def test_expect_reports_exchanges_missed_at_the_start(sim, tmp_path):
+    """A recording that starts late: the rest still lines up, and what is missing is named."""
+    d, t = sim
+    late = dict(t, exchanges=t["exchanges"])
+    p2c, c2p, lines = la.load(d / "w.csv", "0", "1")
+    cut = c2p[13].t1                                  # drop the first PING and its PONG
+    res = la.analyse([b for b in p2c if b.t0 > cut], [b for b in c2p if b.t0 > cut], lines,
+                     cp.DEV_MASTER, late)
+    assert any("exchange 1 (ping) is not in the capture" in x for x in res.errors)
+    assert [e.scenario for e in res.exchanges] == ["job", "job", "replay", "framing", "framing"]

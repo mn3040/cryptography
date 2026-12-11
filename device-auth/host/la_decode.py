@@ -87,6 +87,7 @@ class Signal:
     init: int
     times: list[float]
     levels: list[int]
+    t_start: float = 0.0         # first sample of the recording
 
     def level(self, t: float) -> int:
         i = bisect.bisect_right(self.times, t) - 1
@@ -127,7 +128,7 @@ def read_transitions_csv(path: pathlib.Path) -> dict[str, Signal]:
                 times.append(_num(r[0]))
                 levels.append(v)
                 cur = v
-        sigs[name] = Signal(name, init, times, levels)
+        sigs[name] = Signal(name, init, times, levels, _num(data[0][0]))
     return sigs
 
 
@@ -138,6 +139,7 @@ def read_vcd(path: pathlib.Path) -> dict[str, Signal]:
     times: dict[str, list[float]] = {}
     levels: dict[str, list[int]] = {}
     now = 0.0
+    t_first: float | None = None
     units = {"s": 1.0, "ms": 1e-3, "us": 1e-6, "ns": 1e-9, "ps": 1e-12, "fs": 1e-15}
     text = path.read_text(errors="replace")
     m = re.search(r"at ([\d.]+) ?([kMG]?)Hz", text.split("$enddefinitions", 1)[0])
@@ -158,6 +160,7 @@ def read_vcd(path: pathlib.Path) -> dict[str, Signal]:
     for tok in body.split():
         if tok[0] == "#":
             now = int(tok[1:]) * scale
+            t_first = now if t_first is None else t_first
         elif tok[0] in "01" and tok[1:] in ids:
             sid, v = tok[1:], int(tok[0])
             if sid not in init:
@@ -166,7 +169,7 @@ def read_vcd(path: pathlib.Path) -> dict[str, Signal]:
             elif v != (levels[sid][-1] if levels[sid] else init[sid]):
                 times[sid].append(now)
                 levels[sid].append(v)
-    return {ids[s]: Signal(ids[s], init[s], times[s], levels[s]) for s in init}
+    return {ids[s]: Signal(ids[s], init[s], times[s], levels[s], t_first or 0.0) for s in init}
 
 
 def read_bytes_csv(path: pathlib.Path) -> dict[str, list[Byte]]:
@@ -218,6 +221,10 @@ def uart_decode(sig: Signal, baud: float = BAUD) -> list[Byte]:
     T = 1.0 / baud
     out: list[Byte] = []
     falls = [t for t, v in zip(sig.times, sig.levels) if v == 0]
+    if sig.init == 0:
+        # The recording starts with the line low: an analyzer triggered on a falling edge
+        # starts inside that start bit, so the first sample is the start edge.
+        falls.insert(0, sig.t_start)
     i, after = 0, float("-inf")
     while i < len(falls):
         s = falls[i]
@@ -512,14 +519,24 @@ def compare_expected(ex: list[Exchange], expect: dict) -> list[str]:
     want = expect["exchanges"]
     if not want:
         return []
-    first = bytes.fromhex(want[0]["request"])
-    start = next((i for i, e in enumerate(ex) if e.req.raw == first), None)
+    # Line the transcript up with the capture where the most requests agree byte for byte.
+    # (Anchoring on the first request alone fails when that one is lost: PING is sent twice.)
+    reqs = [bytes.fromhex(w["request"]) for w in want]
+    best, start = 0, None
+    for off in range(-len(want) + 1, len(ex)):
+        n = sum(1 for k, r in enumerate(reqs) if 0 <= off + k < len(ex) and ex[off + k].req.raw == r)
+        if n > best:
+            best, start = n, off
     if start is None:
-        return ["--expect: the transcript's first request is not in the capture "
-                "(was the analyzer recording when capture.py started?)"]
+        return ["--expect: none of the transcript's requests is in the capture "
+                "(was the analyzer recording when capture.py ran?)"]
     errs = []
     for k, w in enumerate(want):
         i = start + k
+        if i < 0:
+            errs.append(f"--expect: exchange {k + 1} ({w['scenario']}) is not in the capture "
+                        f"(the recording started after it)")
+            continue
         if i >= len(ex):
             errs.append(f"--expect: capture ends before exchange {k + 1} ({w['scenario']})")
             break
