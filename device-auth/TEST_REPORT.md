@@ -74,7 +74,7 @@ The board run (H2, 2026-12-09) gave the same outcome for every row.
 
 * Accepted as CONSUME: **0**. Counter: used=110 before and after.
 * Genuine PING after every case: 2000 / 2000 answered.
-* Parser counters match the model: frames_ok 5724, err_crc 563, err_len 454, err_timeout 299,
+* Parser counters match the model: frames_ok 5725 (including the initial genuine CHALLENGE), err_crc 563, err_len 454, err_timeout 299,
   bytes_dropped 36073.
 * AddressSanitizer + UBSan: no reports. Run time 0.4 s.
 * **PASS**
@@ -138,7 +138,8 @@ _Paste the contents of `stress_board.md` here, then fill in:_
 
 | # | Found by | Description | Status |
 |---|---|---|---|
-| 1 | board fuzzer (H3, first attempt, 2026-12-11) | **Watchdog reset from the USB debug line.** Seed 1, case #7 (and #8): no reply, boot count 7 → 8. After the fuzzer read the debug line on the board's USB port and closed it, Windows left DTR set. Three seconds later `debug_status()` printed the next line one character per `USB_Send()` call. Each call waits up to 250 ms for a host that was no longer reading, so loop() stalled past the 1 s watchdog. The simulator cannot see this: it has no USB stack. The same run also showed that `fuzz.py` aborted instead of recording a failure when the genuine CHALLENGE before a CONSUME case went unanswered | Fixed in `main.cpp`: the line is built in RAM and sent only as fast as the endpoint has room, never waiting; a line not taken within 500 ms is dropped. `fuzz.py` now records that case as a failure and continues. **Re-test on the board pending** |
+| 1 | board fuzzer (H3, first attempt, 2026-12-11) | **Watchdog reset from the USB debug line.** Seed 1, case #7 (and #8): no reply, boot count 7 → 8. After the fuzzer read the debug line on the board's USB port and closed it, Windows left DTR set. Three seconds later `debug_status()` printed the next line one character per `USB_Send()` call. Each call waits up to 250 ms for a host that was no longer reading, so loop() stalled past the 1 s watchdog. The simulator cannot see this: it has no USB stack. The same run also showed that `fuzz.py` aborted instead of recording a failure when the genuine CHALLENGE before a CONSUME case went unanswered | Fixed in `main.cpp`: the line is built in RAM and sent only as fast as the endpoint has room, never waiting; a line not taken within 500 ms is dropped. `fuzz.py` now records that case as a failure and continues. **Re-tested on the board: seed 1, 20 cases, no reset (boot 10 → 10), 20/20 PINGs answered** |
+| 2 | board fuzzer (H3, re-test) | **Fuzzer accounting:** board parser counters off by one (frames 34 vs. model 33; every other counter equal). The board's "before" status line is read when the target opens, before the run's first genuine CHALLENGE, and that CHALLENGE was never counted. The simulator took its baseline after it, so it never showed | Fixed in `fuzz.py`: baseline taken before the first CHALLENGE on both targets, and that frame is counted |
 | — | fuzzer (M6) | No backtracking after a bad LEN/CRC: a good frame right behind a stray SOF is lost and recovered by the printer's retry | As specified (PROTOCOL §2), documented |
 | — | fuzzer (M6) | Half duplex: the 64-byte RX buffer overflows if the printer pipelines requests during ~120 ms of HMAC work | As specified (PROTOCOL §4), documented |
 

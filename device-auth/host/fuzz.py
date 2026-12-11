@@ -383,12 +383,14 @@ def make_case(seed: int, i: int, printer: cp.Printer, model: RefCart) -> tuple[C
 
 def run(target, n: int, seed: int, deep_every: int, verbose: bool = False) -> tuple[list[Case], dict]:
     printer = cp.Printer(target.xfer)
+    # Parser counters are compared from here on. The board's "before" line was read when the
+    # target was opened, so the first genuine CHALLENGE below must be counted on both targets.
+    stats0 = target.parser_stats() if isinstance(target, SimTarget) else None
     s0 = printer.authenticate()
+    genuine_frames = 1
     used0 = s0.used
     model = RefCart(s0.cart_id, used0, s0.keys)
     ref = RefParser()
-    genuine_frames = 0
-    stats0 = target.parser_stats() if isinstance(target, SimTarget) else None
     cases = []
     for i in range(n):
         try:
