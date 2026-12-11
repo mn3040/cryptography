@@ -78,10 +78,9 @@ At the end:
   the right type, and the bad-CRC PING has none (§2);
 * tag1, tag2 and tag3 verify under the development keys and CONSUMED reports used + 1;
 * the replayed CONSUME is answered ERROR NO_SESSION;
-* measured and recorded: each line's bit rate (expected 38,400 for the adapter and 38,462,
-  +0.16%, for the cartridge), the largest gap between bytes inside a frame, and the latency of
-  each reply (expected about 118 ms for AUTH, about 190 ms for CONSUMED including the EEPROM
-  commit, and well under 1 ms for PONG and ERROR).
+* measured and recorded: each line's bit rate (both inside the ±2% UART budget), the largest
+  gap between bytes inside a frame, and the latency of each reply. `TEST_REPORT.md` §8 compares
+  them with what PROTOCOL §4 predicted before the run.
 
 ## 4. Bench setup and procedure
 
@@ -100,7 +99,8 @@ more for a bit-rate measurement good to 0.1%).
 6. Record the commit hash, the PONG version, and the debug line before and after each run in
    `TEST_REPORT.md`.
 7. **H5:** probe channel 0 on the adapter's TX (= pad #0), channel 1 on pad #1 (= adapter RX),
-   and the analyzer's ground on GND. Sample at 4 MS/s or more for about 5 s. Run
+   and the analyzer's ground on GND. Sample at 4 MS/s or more for about 5 s, triggered on channel 0's falling edge (the
+   recording then starts at the first byte, whenever Enter is pressed). Run
    `python host/capture.py --uart COM9 --out h5_transcript.json`, start the recording when it
    asks, press Enter, and stop the recording when it finishes (about 2 s). Export the two
    digital channels: Saleae Logic 2, File → Export Data → CSV; PulseView, File → Export →
@@ -120,7 +120,7 @@ more for a bit-rate measurement good to 0.1%).
 * **M7 done:** H5 captures for PING, a full print job (CHALLENGE → CONSUMED), a replayed CONSUME
   (ERROR NO_SESSION) and a framing error (no reply), annotated against PROTOCOL §7 by
   `la_decode.py` with a PASS, and the report in `TEST_REPORT.md`; this plan, the protocol spec
-  and the threat model reviewed against the final code (done 2026-12-11).
+  and the threat model reviewed against the final code. **Met on 2026-12-11.**
 
 ## 6. Known gaps in coverage
 

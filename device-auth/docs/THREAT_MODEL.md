@@ -53,7 +53,7 @@ Status: **M** = mitigated, **D** = detected (by the printer), **R** = residual r
 
 | # | Threat | Status | Mitigation | Evidence |
 |---|---|---|---|---|
-| S1 | Emulator replays a recorded AUTH to pass as genuine | M | tag1 covers the printer's fresh 128-bit Np | `attacks.py` replay: baseline BROKEN, design BLOCKED (board + CI) |
+| S1 | Emulator replays a recorded AUTH to pass as genuine | M | tag1 covers the printer's fresh 128-bit Np | `attacks.py` replay: baseline BROKEN, design BLOCKED (board + CI); on the wire, a replayed CONSUME is answered NO_SESSION (H5 capture) |
 | S2 | Clone a new cartridge from a key read out of one cartridge | M | K_cart is diversified per cart_id, so a stolen key only works for its own cart_id | `attacks.py` clone: new cart_id rejected |
 | S3 | Many clones all reusing one stolen cart_id | D / R | The printer's ledger rejects a clone that reports a lower `used` than this printer already saw. A printer that has never seen that cart_id accepts it | `attacks.py` clone (copy of same id caught by ledger). Closing it needs server-side duplicate detection or revocation |
 | S4 | Forge a printer CONSUME without K_write | M | 128-bit tag2 over Nk. Each guess burns the session (one try per CHALLENGE) | `test_wrong_tag_burns_nonce` (Unity), `test_bad_tag_burns_session` (pytest); fuzzer: 0 CONSUMEs accepted in 2,000 |
@@ -95,7 +95,7 @@ Status: **M** = mitigated, **D** = detected (by the printer), **R** = residual r
 
 | # | Threat | Status | Mitigation | Evidence |
 |---|---|---|---|---|
-| D1 | Garbage, truncated, oversized or stalled frames | M | LEN checked before buffering, CRC, 50 ms inter-byte timeout, resync on SOF, no reply to framing errors | Fuzzer: 2,000 cases, genuine PING answered after every one, ASan/UBSan clean |
+| D1 | Garbage, truncated, oversized or stalled frames | M | LEN checked before buffering, CRC, 50 ms inter-byte timeout, resync on SOF, no reply to framing errors | Fuzzer: 2,000 cases, genuine PING answered after every one, ASan/UBSan clean; H5 capture: a bad-CRC frame gets no reply on the wire |
 | D2 | Request that hangs the firmware | M | 1 s watchdog | Board fuzzer with `--usb`: 2,000 cases, boot count 10 → 10 |
 | D2a | Debug channel stalls the protocol (host stops reading the USB port) | M | Debug line built in RAM and sent only as fast as the endpoint has room; never waits | Found by the board fuzzer (watchdog reset), fixed in `main.cpp`, TEST_REPORT defect 1 |
 | D3 | Flooding faster than the cartridge reads | M / R | 64-byte RX buffer, bytes dropped. The printer is half duplex and retries | Documented in `PROTOCOL.md` §4 |

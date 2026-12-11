@@ -1,10 +1,10 @@
 # device-auth test report (M6, M7)
 
 These are the results for the levels in [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md). The
-simulation levels run in CI on every push. The board levels (H3, H4) are run by hand on the
+simulation levels run in CI on every push. The board levels (H1–H5) are run by hand on the
 bench.
 
-**Status: M6 complete: every level passes, in simulation and on the board. M7: docs reviewed, H5 (logic-analyzer captures) pending the bench run.**
+**Status: M6 and M7 complete. Every level passes, in simulation and on the board, including the logic-analyzer captures (H5).**
 
 | Level | Where | Date | Result |
 |---|---|---|---|
@@ -20,7 +20,7 @@ bench.
 | H2 Attack suite, board | Bench | 2026-12-09 | pass: same table as §2 |
 | H3 Frame fuzzer, board | Bench | 2026-12-11 | **pass**: §5 (after fixing defects 1 and 2) |
 | H4 Stress, board | Bench | 2026-12-11 | **pass**: §6 |
-| H5 Logic-analyzer captures | Bench | — | **pending**: §8 (tooling ready and tested on synthetic captures) |
+| H5 Logic-analyzer captures | Bench | 2026-12-11 | **pass**: §8 |
 
 Commit under test for the 2026-12-11 simulation runs: `3d441a9` (main), firmware unchanged
 since.
@@ -168,28 +168,99 @@ A print job (CHALLENGE → AUTH → CONSUME → CONSUMED) takes about 415 ms on 
 
 | 3 | M7 doc review | TEST_PLAN listed 54 Unity tests on the host; the host runs 51 (3 are AVR only), simavr 54 with 1 skipped. PROTOCOL §4 said only PING and CHALLENGE are retried; `link.py` retries PROVISION too. `main.cpp` named a `host/provision.py` that does not exist | Docs corrected; no code change |
 
+| 4 | H5, first captures | **Decoder: sample rate too low not named.** Captures at 20 kHz (PulseView's setting) decoded into junk bytes and framing errors with no hint why | `la_decode.py` reads the rate from the VCD header and refuses < 1 MHz; a line more than 2.5% off 38400 is flagged as a likely sample-rate problem. Report written as UTF-8 (Windows cp1252 could not encode it) |
+| 5 | H5, triggered capture | **Decoder: capture starting on the trigger.** Triggered on D0's falling edge, the recording starts inside the first start bit; the decoder lost that byte, slipped on the rest of the PING, and `--expect` then anchored the transcript on the wrong PING | A line that starts low starts a byte at the first sample; `--expect` aligns where the most requests agree and names exchanges missed at the start. Both cases are pytest regressions. Re-decoded: PASS |
+| — | H5 | Predictions in PROTOCOL §4 were low: CONSUMED 190 ms predicted, 251 ms measured (the record's HMAC was left out); PONG < 1 ms predicted, up to 7.2 ms measured (main-loop latency) | PROTOCOL §4 corrected; no defect: the printer's timeout is 500 ms |
+
 _Add any failure from H3, H4 or H5 here with its seed and case number. The same seed replays the
 case on the PC under the sanitizers: `python host/fuzz.py --sanitize --seed <S> -v`._
 
 ## 8. Logic-analyzer captures (H5)
 
-**Pending the bench run.** Procedure: TEST_PLAN §4 step 7; pass criteria: TEST_PLAN §3.
+`python host/capture.py --uart COM10 --out h5_transcript.json`, recorded by a 24 MHz FX2
+logic analyzer in PulseView (fx2lafw, WinUSB via Zadig) at 4 MHz, D0 = adapter TX / pad #0,
+D1 = pad #1 / adapter RX, triggered on D0's falling edge; exported as VCD and decoded with
+`python host/la_decode.py capture.vcd --expect h5_transcript.json`. Firmware as in §1
+(`fa38b5f`, PONG version 1), cartridge CartDev1 at used = 3.
 
-Rehearsal on the simulated cartridge (`capture.py --target sim --wave sim.csv`, then
-`la_decode.py sim.csv --expect h5.json`): PASS. That run checks the tooling, not the board: the
-waveform is synthesized with the timing PROTOCOL §4 predicts, and the decoder reads it back to the
-exact bytes of the transcript (6 exchanges, all tags verified, the replay answered NO_SESSION,
-no reply to the bad-CRC PING) and recovers the bit rates it was built with (38,400 and 38,462).
+**Result: PASS.**
 
-| Measurement | Predicted | Board |
+| Check | Result |
+|---|---|
+| Bytes decoded, P→C / C→P | 82 / 108, 0 UART framing errors, 0 bytes outside a frame |
+| Bytes on the wire = printer transcript | yes, all 6 exchanges |
+| Frame TYPE and LEN (PROTOCOL §3) | all correct, one reply per good request |
+| tag1, tag2, tag3 under the development keys | all verify; CONSUMED reports used' = 3 + 1 = 4 |
+| Replayed CONSUME | ERROR NO_SESSION (`a5 7f 01 03 3b f7`) |
+| PING with a bad CRC | no reply; the next PING gets its PONG |
+
+| Measurement | Predicted before the run | Board |
 |---|---|---|
-| Adapter (P→C) bit rate | 38,400 baud | |
-| Cartridge (C→P) bit rate | 38,462 baud (+0.16%) | |
-| Largest gap between bytes inside a reply | 0 (or ~300 µs if the NeoPixel refresh lands in a reply) | |
-| PING → PONG latency | < 1 ms | |
-| CHALLENGE → AUTH latency | ~118 ms | |
-| CONSUME → CONSUMED latency | ~190 ms (95 ms HMAC + ~95 ms EEPROM) | |
-| Replayed CONSUME → ERROR NO_SESSION | < 1 ms, no state change | |
-| Bad-CRC PING | no reply | |
-| Bytes on the wire = printer transcript | yes | |
-| `la_decode.py` result | PASS | |
+| Adapter (P→C) bit rate | 38,400 baud | 38,446 (+0.12%) |
+| Cartridge (C→P) bit rate | 38,462 (+0.16%) | 38,361 (−0.10%) |
+| Largest gap between bytes inside a frame | 0, or ~300 µs if an LED refresh lands in a reply | 0 µs on both lines |
+| PING → PONG | < 1 ms | 7.20 and 3.30 ms |
+| CHALLENGE → AUTH | ~118 ms | 127.28 ms |
+| CONSUME → CONSUMED | ~190 ms | 251.09 ms |
+| Replayed CONSUME → ERROR | < 1 ms | 0.65 ms |
+
+**Bit rates.** The two lines are 0.22% apart, a tenth of the ±2% budget two UARTs share. The
+prediction (the cartridge 0.16% fast, the adapter exact) did not hold: the cartridge measured
+slower than the adapter. Absolute rates include the analyzer's own clock error, but the
+difference between the lines does not, so it comes from the two ends' clocks: the board's 8 MHz
+source and the CP2102's baud generator, neither of which is exact. Either way the link has wide
+margin, as the fuzzer's and stress test's 0 timeouts already showed.
+
+**Latency.** Both HMAC requests take longer on the board than simavr's figures, for reasons
+the code accounts for:
+* AUTH: 118 ms of HMAC (5 SHA-256 blocks at ~23.6 ms) plus up to ~7 ms of main-loop latency.
+* CONSUMED: simavr's 95 ms covers only tag2 and tag3; its test stubs out the counter commit.
+  On the board the commit adds the record's HMAC under K_store (2 blocks, ~47 ms) and the
+  EEPROM writes (~28 bytes at ~3.4 ms, ~95 ms): 95 + 47 + 95 = 237 ms, plus loop latency.
+* PONG and ERROR need no HMAC. `loop()` redraws the LED ring every 25 ms (`fb_poll`), and a
+  request that arrives during a redraw waits for it: 0.65–7.2 ms.
+
+None of this affects the protocol: the printer waits 500 ms. PROTOCOL §4 now gives the board
+figures.
+
+The print job as decoded from the wire:
+
+```
+#2 job     P>C    320.620 ms  CHALLENGE
+            a5 01 10
+            14 31 1a 46 28 66 42 5d ca 84 35 16 db de d2 18   Np
+            92 a6                                             CRC
+           C>P    453.358 ms  AUTH
+            a5 81 2c
+            43 61 72 74 44 65 76 31                           cart_id "CartDev1"
+            00 00 00 03                                       used = 3
+            fa 21 5c de 32 73 6f 12 3e 29 6d c3 f4 67 f9 8b   Nk
+            34 21 14 8d ac c6 d4 54 2c 35 9c e4 d1 83 90 dc   tag1
+            f3 d9                                             CRC
+
+#3 job     P>C    481.757 ms  CONSUME
+            a5 02 12
+            00 01                                             delta = 1
+            20 4b 4f ae b6 4f 0d f7 be a3 79 21 8d 21 fd 71   tag2
+            c6 61                                             CRC
+           C>P    738.834 ms  CONSUMED
+            a5 82 14
+            00 00 00 04                                       used' = 4
+            a1 68 c5 13 8c 4c a5 65 cf d8 9e da d0 f8 0f 6a   tag3
+            9a 3a                                             CRC
+
+#4 replay  P>C   1068.892 ms  CONSUME
+            a5 02 12
+            00 01                                             delta = 1
+            20 4b 4f ae b6 4f 0d f7 be a3 79 21 8d 21 fd 71   tag2
+            c6 61                                             CRC
+           C>P   1075.522 ms  ERROR
+            a5 7f 01
+            03                                                code NO_SESSION
+            3b f7                                             CRC
+```
+
+The full report is [`docs/h5_report.md`](docs/h5_report.md).
+
+Rehearsal on the simulated cartridge (`capture.py --target sim --wave sim.csv`), which runs in
+pytest: PASS, the synthetic waveform decodes to the transcript's exact bytes.

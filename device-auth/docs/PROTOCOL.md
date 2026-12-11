@@ -26,8 +26,10 @@ concatenation and `X[:16]` means the first 16 bytes of X.
 
 Why 38400: at 8 MHz with U2X the USART divides the clock by 8 × (UBRR + 1). For 38400, UBRR = 25
 gives 38,462 baud, +0.16% off nominal; for 115200, UBRR = 8 gives 111,111 baud, −3.5% off,
-outside the roughly ±2% budget that two UARTs share. The cartridge's TX line therefore runs at
-38,462 baud while the adapter's runs at 38,400; `host/la_decode.py` measures both (H5).
+outside the roughly ±2% budget that two UARTs share. Measured on the board with a logic
+analyzer (H5): the adapter sends at 38,446 baud and the cartridge at 38,361, 0.22% apart. The
+absolute figures carry the analyzer's own clock error; the difference between the two lines
+does not, and it is a tenth of the budget.
 
 The board's own USB port carries power, firmware uploads and a debug status line. It is not
 part of the protocol.
@@ -157,8 +159,9 @@ key.
 
 | | |
 |---|---|
-| CHALLENGE → AUTH | 946k cycles = **118 ms** at 8 MHz (simavr, cycle accurate) |
-| CONSUME → CONSUMED | 761k cycles = **95 ms**, plus about 28 EEPROM byte writes at ~3.4 ms each when the counter changes |
+| CHALLENGE → AUTH | 946k cycles = **118 ms** of HMAC at 8 MHz (simavr, cycle accurate; about 23.6 ms per SHA-256 block). **127 ms** on the board, end of request to start of reply (H5) |
+| CONSUME → CONSUMED | 761k cycles = **95 ms** for tag2 and tag3 (simavr, counter commit stubbed out). On the board **251 ms** (H5): the commit adds the record's HMAC under K_store (2 blocks, ~47 ms) and about 28 EEPROM byte writes at ~3.4 ms each |
+| Reply latency of the main loop | 0.65–7.2 ms on the board (H5): requests are handled between LED-ring redraws (every 25 ms), so a request that arrives during one waits for it to finish. PONG and ERROR need no HMAC and are sent within that time |
 | Printer reply timeout | 0.5 s (`link.py`) |
 | Printer retries | Every request but CONSUME (PING, CHALLENGE, PROVISION): 2 retries. **CONSUME: never retried automatically.** It changes state and burns Nk, so the printer starts a new session instead. A retried PROVISION whose first reply was lost gets NOT_PROVISIONED (the device is in REBOOT) or PROVISIONED (it has reset): check with PING |
 | Cartridge watchdog | 1 s |

@@ -14,9 +14,9 @@ shows what each defence is for: four attacks break it, and the real design stops
 |---|---|
 | Hardware | ATmega32u4 @ 8 MHz (2.5 KB RAM, 28 KB flash, 1 KB EEPROM), CP2102 UART adapter, 38400 8N1 |
 | Crypto | SHA-256 and HMAC-SHA-256 written in C; 128-bit nonces and tags; per-cartridge keys |
-| Speed (cycle-accurate simulator) | authenticate 118 ms, record usage 95 ms |
+| Speed | simulator (cycle accurate): authenticate 118 ms, record usage 95 ms of HMAC. On the board, measured on the wire: 127 ms and 251 ms (the second includes the EEPROM commit) |
 | Firmware size | 20.9 KB flash, 1,046 B RAM (including the LED ring and buzzer feedback) |
-| Verified on the board | provisioning, authentication, 100-job runs, all four attacks (below) |
+| Verified on the board | provisioning, authentication, 100-job runs, all four attacks, fuzzer, stress test, logic-analyzer captures of every message type |
 | Tests | Unity on the host (ASan/UBSan) and in simavr, pytest against an independent Python implementation, power cuts at every EEPROM byte, mutation testing, attack suite, 2,000-message frame fuzzer, 1,000-job stress test: all in CI |
 
 | Attack (attacker holds the cartridge) | Insecure baseline | This design |
@@ -341,11 +341,22 @@ so it can also measure each line's real bit rate. It then:
 * with `--expect`, checks that the bytes on the wire are exactly the printer's transcript;
 * measures bit rates, gaps between bytes inside a frame, frame durations and reply latency.
 
-Predictions to check on the bench: the cartridge transmits at 38,462 baud (+0.16%, the 8 MHz
-clock with U2X cannot make 38,400 exactly) and the adapter at 38,400; AUTH comes about 118 ms
-after its CHALLENGE and CONSUMED about 190 ms after its CONSUME (95 ms of HMAC plus the EEPROM
-commit); PONG and ERROR come in well under 1 ms. A gap of a few hundred µs inside a reply would
-be the NeoPixel ring's `show()` blocking the UART interrupt.
+**On the board (2026-12-11): PASS.** Captured with a 24 MHz FX2 analyzer in PulseView at 4 MHz,
+triggered on the first byte. All 190 bytes decoded with no UART errors and equal the printer's
+transcript; all three tags verify on the wire; the replayed CONSUME is answered ERROR
+NO_SESSION and the bad-CRC PING gets no reply. Measured:
+
+| | Board | Note |
+|---|---|---|
+| Bit rate, adapter / cartridge | 38,446 / 38,361 baud | 0.22% apart, far inside the ±2% budget |
+| Gap between bytes inside any frame | 0 µs | the LED ring never interrupts a reply |
+| CHALLENGE → AUTH | 127.3 ms | 118 ms of HMAC + main-loop latency |
+| CONSUME → CONSUMED | 251.1 ms | 95 ms of tags + ~47 ms record MAC + ~95 ms EEPROM + loop latency |
+| PING → PONG, CONSUME → ERROR | 0.65 – 7.2 ms | waits for an LED-ring redraw in progress (every 25 ms) |
+
+Two predictions were wrong and are corrected in PROTOCOL §4: the CONSUMED estimate left out the
+HMAC of the EEPROM record, and the main loop adds up to ~7 ms before any reply. Details:
+[TEST_REPORT.md §8](TEST_REPORT.md#8-logic-analyzer-captures-h5).
 
 ```bash
 python host/capture.py --target sim --out h5.json --wave sim.csv   # rehearsal, no hardware
@@ -415,7 +426,7 @@ TEST_REPORT.md     results of every test level, simulation and board
 | M4 | MAC-verified, power-loss-safe EEPROM usage counter; key provisioned into EEPROM | ✅ verified on the board |
 | M5 | Insecure baseline + replay/clone/tamper/rollback attack suite | ✅ verified on the board, pinned in CI |
 | M6 | CI, frame fuzzer (2,000 messages) and 1,000-job stress test, in simulation and on the board; [TEST_REPORT.md](TEST_REPORT.md) | ✅ verified on the board |
-| M7 | [Protocol spec](docs/PROTOCOL.md), [STRIDE threat model](docs/THREAT_MODEL.md) and [test plan](docs/TEST_PLAN.md) reviewed against the code ✅; [capture tooling](#logic-analyzer-captures-m7) ✅ (tested in CI); bench captures (H5) pending | in progress |
+| M7 | [Protocol spec](docs/PROTOCOL.md), [STRIDE threat model](docs/THREAT_MODEL.md) and [test plan](docs/TEST_PLAN.md) reviewed against the code; [logic-analyzer captures](#logic-analyzer-captures-m7) of every message type, decoded and checked against the spec | ✅ verified on the board |
 
 ## Learning log
 
