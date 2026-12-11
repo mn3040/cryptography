@@ -51,6 +51,7 @@ import devproto as dp   # noqa: E402
 
 BAUD = 38400
 FRAME_TIMEOUT_S = 0.050          # frame.h FRAME_TIMEOUT_MS
+MIN_SAMPLE_RATE = 1e6            # at least ~26 samples per bit at 38400 baud
 NO_REPLY_WINDOW_S = 0.5          # link.py timeout: a reply later than this does not count
 
 TYPE_NAMES = {cp.T_PING: "PING", cp.T_PONG: "PONG", cp.T_CHALLENGE: "CHALLENGE",
@@ -138,7 +139,14 @@ def read_vcd(path: pathlib.Path) -> dict[str, Signal]:
     levels: dict[str, list[int]] = {}
     now = 0.0
     units = {"s": 1.0, "ms": 1e-3, "us": 1e-6, "ns": 1e-9, "ps": 1e-12, "fs": 1e-15}
-    text = path.read_text()
+    text = path.read_text(errors="replace")
+    m = re.search(r"at ([\d.]+) ?([kMG]?)Hz", text.split("$enddefinitions", 1)[0])
+    if m:                                    # sigrok/PulseView: "Acquisition with 2/8 channels at 4 MHz"
+        rate = float(m.group(1)) * {"": 1, "k": 1e3, "M": 1e6, "G": 1e9}[m.group(2)]
+        if rate < MIN_SAMPLE_RATE:
+            raise InputError(f"{path}: recorded at {m.group(1)} {m.group(2)}Hz. A bit at 38400 baud "
+                             f"lasts 26 µs, so that is too slow to decode: record again at 4 MHz "
+                             f"(at least 1 MHz)")
     m = re.search(r"\$timescale\s+(\d+)\s*([a-z]+)\s+\$end", text)
     if m:
         scale = int(m.group(1)) * units[m.group(2)]
@@ -482,6 +490,10 @@ def analyse(p2c_bytes: list[Byte], c2p_bytes: list[Byte], lines: dict[str, LineS
     for f in orphans:
         errors.append(f"C>P frame with no request before it at {f.t0 * 1e3:.3f} ms: {f.raw.hex(' ')}")
     for ls in lines.values():
+        if ls.baud and abs(ls.baud / BAUD - 1) > 0.025:
+            errors.append(f"{ls.name}: measured {ls.baud:.0f} baud, {(ls.baud / BAUD - 1) * 100:+.1f}% "
+                          f"off 38400: far more than any UART clock error. Most likely the analyzer's "
+                          f"sample rate is too low; record at 4 MHz (at least 1 MHz)")
         if ls.framing_errors:
             errors.append(f"{ls.name}: {ls.framing_errors} UART framing error(s) (stop bit low)")
     for ls in lines.values():
@@ -717,11 +729,11 @@ def main(argv: list[str] | None = None) -> int:
     except (InputError, OSError, ValueError) as e:
         print(f"la_decode: {e}", file=sys.stderr)
         return 2
-    expect = json.loads(a.expect.read_text()) if a.expect else None
+    expect = json.loads(a.expect.read_text(encoding="utf-8")) if a.expect else None
     res = analyse(p2c, c2p, lines, None if a.no_verify else cp.DEV_MASTER, expect)
     text = report(res, a.capture.name)
     if a.out:
-        a.out.write_text(text)
+        a.out.write_text(text, encoding="utf-8")
     print(text)
     return 0 if res.ok else 1
 

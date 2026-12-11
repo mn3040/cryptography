@@ -162,3 +162,41 @@ def test_uart_framing_error_is_reported(tmp_path):
     res = decode(w)
     assert not res.ok
     assert res.lines["C>P"].framing_errors >= 1
+
+
+def _pulseview_vcd(path, src, rate, comment=True):
+    """src's capture re-sampled at `rate` and written as sigrok/PulseView writes a VCD."""
+    sigs = la.read_transitions_csv(src)
+    ids = dict(zip(sigs, '!"'))
+    ev = sorted((int(t * rate), ids[n], v) for n, s in sigs.items() for t, v in zip(s.times, s.levels))
+    head = ["$version libsigrok 0.5.2 $end"]
+    if comment:
+        head += ["$comment", f"  Acquisition with 2/8 channels at {rate / 1e3:g} kHz", "$end"]
+    head += [f"$timescale {round(1e9 / rate)} ns $end", "$scope module libsigrok $end",
+             '$var wire 1 ! D0 $end', '$var wire 1 " D1 $end', "$upscope $end",
+             "$enddefinitions $end", '#0 1! 1"']
+    lines, last = [], None
+    for t, i, v in ev:
+        if t != last:
+            lines.append(f"#{t}")
+            last = t
+        lines[-1] += f" {v}{i}"
+    path.write_text("\n".join(head + lines) + "\n")
+    return path
+
+
+def test_pulseview_vcd_at_4_mhz_passes(sim, tmp_path):
+    d, t = sim
+    res = decode(_pulseview_vcd(tmp_path / "pv.vcd", d / "w.csv", 4e6), t)
+    assert res.ok, res.errors
+    assert res.lines["C>P"].baud == pytest.approx(CART_BAUD, rel=1e-3)
+
+
+def test_too_slow_sample_rate_is_named(sim, tmp_path):
+    """40 kHz (one sample per 25 µs, about one per bit): the bench mistake H5 first hit."""
+    d, _ = sim
+    with pytest.raises(la.InputError, match="too slow"):
+        decode(_pulseview_vcd(tmp_path / "slow.vcd", d / "w.csv", 40e3))
+    res = decode(_pulseview_vcd(tmp_path / "slow2.vcd", d / "w.csv", 40e3, comment=False))
+    assert not res.ok
+    assert any("sample rate is too low" in x for x in res.errors)
