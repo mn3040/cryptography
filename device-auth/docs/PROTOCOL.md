@@ -7,6 +7,10 @@ and for what the cartridge stores in EEPROM. The C headers are the source of tru
 printer side ([`host/cartproto.py`](../host/cartproto.py)) was written from this spec on its
 own, and pytest checks the two against each other byte for byte.
 
+**Status:** final for M7. Reviewed against the firmware and host code on 2026-12-11: every
+value, length, label and error code below matches the code, and the worked example in §7 was
+regenerated from the C core and is unchanged.
+
 Conventions: all integers are big-endian and unsigned, all fields are fixed width, `|` means
 concatenation and `X[:16]` means the first 16 bytes of X.
 
@@ -20,8 +24,12 @@ concatenation and `X[:16]` means the first 16 bytes of X.
 | Byte time | 260 µs (10 bits) |
 | Duplex | Half duplex in practice: the printer sends one request and waits for its reply (§4) |
 
-Why 38400: at 8 MHz with U2X, 38400 is 0.2% off nominal and 115200 is 3.5% off, outside the
-roughly ±2% budget that two UARTs share.
+Why 38400: at 8 MHz with U2X the USART divides the clock by 8 × (UBRR + 1). For 38400, UBRR = 25
+gives 38,462 baud, +0.16% off nominal; for 115200, UBRR = 8 gives 111,111 baud, −3.5% off,
+outside the roughly ±2% budget that two UARTs share. Measured on the board with a logic
+analyzer (H5): the adapter sends at 38,446 baud and the cartridge at 38,361, 0.22% apart. The
+absolute figures carry the analyzer's own clock error; the difference between the two lines
+does not, and it is a tenth of the budget.
 
 The board's own USB port carries power, firmware uploads and a debug status line. It is not
 part of the protocol.
@@ -151,10 +159,11 @@ key.
 
 | | |
 |---|---|
-| CHALLENGE → AUTH | 946k cycles = **118 ms** at 8 MHz (simavr, cycle accurate) |
-| CONSUME → CONSUMED | 761k cycles = **95 ms**, plus about 28 EEPROM byte writes at ~3.4 ms each when the counter changes |
+| CHALLENGE → AUTH | 946k cycles = **118 ms** of HMAC at 8 MHz (simavr, cycle accurate; about 23.6 ms per SHA-256 block). **127 ms** on the board, end of request to start of reply (H5) |
+| CONSUME → CONSUMED | 761k cycles = **95 ms** for tag2 and tag3 (simavr, counter commit stubbed out). On the board **251 ms** (H5): the commit adds the record's HMAC under K_store (2 blocks, ~47 ms) and about 28 EEPROM byte writes at ~3.4 ms each |
+| Reply latency of the main loop | 0.65–7.2 ms on the board (H5): requests are handled between LED-ring redraws (every 25 ms), so a request that arrives during one waits for it to finish. PONG and ERROR need no HMAC and are sent within that time |
 | Printer reply timeout | 0.5 s (`link.py`) |
-| Printer retries | PING, CHALLENGE: 2 retries. **CONSUME: never retried automatically.** It changes state and burns Nk, so the printer starts a new session instead |
+| Printer retries | Every request but CONSUME (PING, CHALLENGE, PROVISION): 2 retries. **CONSUME: never retried automatically.** It changes state and burns Nk, so the printer starts a new session instead. A retried PROVISION whose first reply was lost gets NOT_PROVISIONED (the device is in REBOOT) or PROVISIONED (it has reset): check with PING |
 | Cartridge watchdog | 1 s |
 | Boot to ready | about 0.6 s of HMAC (key derivation, counter scan, boot-count write) before the watchdog is armed |
 
@@ -240,3 +249,9 @@ ERROR       a5 7f 01 03 3b f7                                    NO_SESSION: Nk 
 These are the bytes a logic analyzer should decode on the TX and RX lines during
 `printer.py auth` and `printer.py print 5`. The Np and Nk on the wire will differ, because
 the printer draws a random Np and the board's boot count is not 1.
+
+`host/capture.py` sends exactly this sequence (plus a replayed CONSUME and a frame with a bad
+CRC) while the analyzer records, and `host/la_decode.py` decodes the capture from the raw
+signal, prints every frame in the layout above, checks each one against §2 and §3 (lengths,
+reply types, tags under the development keys, `used' = used + delta`, no reply to a framing
+error, ERROR NO_SESSION for the replay) and measures the timing in §1 and §4. See TEST_PLAN H5.

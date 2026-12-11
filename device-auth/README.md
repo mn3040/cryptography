@@ -14,9 +14,9 @@ shows what each defence is for: four attacks break it, and the real design stops
 |---|---|
 | Hardware | ATmega32u4 @ 8 MHz (2.5 KB RAM, 28 KB flash, 1 KB EEPROM), CP2102 UART adapter, 38400 8N1 |
 | Crypto | SHA-256 and HMAC-SHA-256 written in C; 128-bit nonces and tags; per-cartridge keys |
-| Speed (cycle-accurate simulator) | authenticate 118 ms, record usage 95 ms |
+| Speed | simulator (cycle accurate): authenticate 118 ms, record usage 95 ms of HMAC. On the board, measured on the wire: 127 ms and 251 ms (the second includes the EEPROM commit) |
 | Firmware size | 20.9 KB flash, 1,046 B RAM (including the LED ring and buzzer feedback) |
-| Verified on the board | provisioning, authentication, 100-job runs, all four attacks (below) |
+| Verified on the board | provisioning, authentication, 100-job runs, all four attacks, fuzzer, stress test, logic-analyzer captures of every message type |
 | Tests | Unity on the host (ASan/UBSan) and in simavr, pytest against an independent Python implementation, power cuts at every EEPROM byte, mutation testing, attack suite, 2,000-message frame fuzzer, 1,000-job stress test: all in CI |
 
 | Attack (attacker holds the cartridge) | Insecure baseline | This design |
@@ -29,7 +29,8 @@ shows what each defence is for: four attacks break it, and the real design stops
 **Contents:** [Hardware](#hardware-and-wiring) ·
 [Quick start](#quick-start) · [Testing](#testing) · [Design](#design) ·
 [Attacks](#attacks-insecure-baseline-vs-this-design-m5) ·
-[Fuzzing and stress](#fuzzing-and-stress-testing-m6) · [Known limits](#known-limits) ·
+[Fuzzing and stress](#fuzzing-and-stress-testing-m6) ·
+[Logic analyzer](#logic-analyzer-captures-m7) · [Known limits](#known-limits) ·
 [Layout](#repository-layout) · [Milestones](#milestones)
 
 ## Hardware and wiring
@@ -48,7 +49,8 @@ USB-to-UART adapter (3.3 V logic!)        Circuit Playground Classic
   line shows `junk=0` while the printer times out, no bytes are arriving: check the TX wire.
 * The board has two serial ports: the **adapter** carries the protocol (`--port`), and the
   board's **own USB port** carries uploads and the debug log.
-* Logic analyzer: probe the same two lines plus GND and decode as async serial, 38400 8N1.
+* Logic analyzer: channel 0 on adapter TX (pad #0), channel 1 on pad #1 (adapter RX), plus GND;
+  async serial, 38400 8N1. See [Logic-analyzer captures](#logic-analyzer-captures-m7).
 
 ## Quick start
 
@@ -98,7 +100,9 @@ refuses a cartridge whose counter went backwards; `--baseline` talks to the inse
 | Frame fuzzer | 2,000 corrupted messages through the C parser and core under ASan/UBSan, every reply checked against a reference model | `python host/fuzz.py --sanitize` |
 | Stress | 1,000 print jobs to empty, reset and EEPROM audit every 100 | `python host/stress.py` |
 | Mutation testing | 38 planted bugs (skipped nonce burn, unchecked MAC, buffer overrun, ...) must each fail a test or the fuzzer | `python scripts/mutation_test.py` |
+| Capture decoder | the H5 logic-analyzer decoder on synthetic captures of the simulated cartridge (part of pytest) | `python host/capture.py --target sim --wave sim.csv` |
 | Hardware | the same commands against the board | `printer.py`, `attacks.py`, `fuzz.py`, `stress.py` with `--target board` |
+| Logic analyzer | the bytes on the real wires, decoded from the raw signal and checked against the spec | `capture.py --uart …`, then `la_decode.py` |
 
 ## Design
 
@@ -318,6 +322,55 @@ With `--usb`, the fuzzer also reads the board's debug line before and after: the
 must not change (no watchdog reset during the 2,000 messages), and the board's parser
 counters must match the model. Without `--usb` those two checks are skipped.
 
+## Logic-analyzer captures (M7)
+
+`host/capture.py` drives four scenarios on the board while a logic analyzer records both UART
+lines: PING; a full print job (CHALLENGE → AUTH → CONSUME → CONSUMED); the same CONSUME sent
+again; and a PING with a broken CRC, then a genuine one. It saves every byte the printer sent
+and received.
+
+`host/la_decode.py` reads the analyzer's export of the **raw** signal (Saleae CSV or a VCD from
+PulseView/sigrok) and decodes the UART bits itself rather than trusting the analyzer's decoder,
+so it can also measure each line's real bit rate. It then:
+
+* parses the bytes with the same state machine as `frame.c` and prints every frame field by
+  field, in the layout of the worked example ([PROTOCOL.md §7](docs/PROTOCOL.md#7-worked-example));
+* checks every frame against the spec: TYPE and LEN, one reply per good request, **no** reply to
+  the bad-CRC frame, tag1/tag2/tag3 verified under the development keys, `used' = used + delta`,
+  and ERROR NO_SESSION for the replayed CONSUME;
+* with `--expect`, checks that the bytes on the wire are exactly the printer's transcript;
+* measures bit rates, gaps between bytes inside a frame, frame durations and reply latency.
+
+**On the board (2026-12-11): PASS.** Captured with a 24 MHz FX2 analyzer in PulseView at 4 MHz,
+triggered on the first byte. All 190 bytes decoded with no UART errors and equal the printer's
+transcript; all three tags verify on the wire; the replayed CONSUME is answered ERROR
+NO_SESSION and the bad-CRC PING gets no reply. Measured:
+
+| | Board | Note |
+|---|---|---|
+| Bit rate, adapter / cartridge | 38,446 / 38,361 baud | 0.22% apart, far inside the ±2% budget |
+| Gap between bytes inside any frame | 0 µs | the LED ring never interrupts a reply |
+| CHALLENGE → AUTH | 127.3 ms | 118 ms of HMAC + main-loop latency |
+| CONSUME → CONSUMED | 251.1 ms | 95 ms of tags + ~47 ms record MAC + ~95 ms EEPROM + loop latency |
+| PING → PONG, CONSUME → ERROR | 0.65 – 7.2 ms | waits for an LED-ring redraw in progress (every 25 ms) |
+
+Two predictions were wrong and are corrected in PROTOCOL §4: the CONSUMED estimate left out the
+HMAC of the EEPROM record, and the main loop adds up to ~7 ms before any reply. Details:
+[TEST_REPORT.md §8](TEST_REPORT.md#8-logic-analyzer-captures-h5).
+
+```bash
+python host/capture.py --target sim --out h5.json --wave sim.csv   # rehearsal, no hardware
+python host/la_decode.py sim.csv --expect h5.json
+
+# On the board (design image, provisioned as CartDev1; spends 1 unit):
+python host/capture.py --uart COM9 --out h5_transcript.json        # start recording when asked
+python host/la_decode.py capture.csv --expect h5_transcript.json --out h5_report.md
+```
+
+Channel 0 is printer → cartridge, channel 1 cartridge → printer (other names: `--p2c`,
+`--c2p`; swapped probes are detected and corrected). `la_decode.py` also takes a table of bytes
+already decoded by the analyzer, without the bit-rate measurement.
+
 ## Known limits
 
 These are limits of a general-purpose MCU, not bugs; production hardware closes them with a
@@ -355,6 +408,7 @@ host/
   printer.py       command-line printer
   attacks.py       M5 attack suite (simulated or on the board)
   fuzz.py          M6 frame fuzzer;  stress.py: M6 1,000-job stress test
+  capture.py       M7 capture scenarios;  la_decode.py: logic-analyzer decoder and checker
   coresim.py       the C core via ctypes, on a power-cuttable fake EEPROM; CFirmware = main.cpp's receive loop
   tests/           pytest suite
 scripts/           test_all.sh, mutation_test.py
@@ -372,7 +426,7 @@ TEST_REPORT.md     results of every test level, simulation and board
 | M4 | MAC-verified, power-loss-safe EEPROM usage counter; key provisioned into EEPROM | ✅ verified on the board |
 | M5 | Insecure baseline + replay/clone/tamper/rollback attack suite | ✅ verified on the board, pinned in CI |
 | M6 | CI, frame fuzzer (2,000 messages) and 1,000-job stress test, in simulation and on the board; [TEST_REPORT.md](TEST_REPORT.md) | ✅ verified on the board |
-| M7 | [Protocol spec](docs/PROTOCOL.md) ✅ (draft), [STRIDE threat model](docs/THREAT_MODEL.md) ✅ (draft), [test plan](docs/TEST_PLAN.md) ✅ (draft); logic-analyzer captures pending | in progress |
+| M7 | [Protocol spec](docs/PROTOCOL.md), [STRIDE threat model](docs/THREAT_MODEL.md) and [test plan](docs/TEST_PLAN.md) reviewed against the code; [logic-analyzer captures](#logic-analyzer-captures-m7) of every message type, decoded and checked against the spec | ✅ verified on the board |
 
 ## Learning log
 
