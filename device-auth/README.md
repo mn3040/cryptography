@@ -29,7 +29,8 @@ shows what each defence is for: four attacks break it, and the real design stops
 **Contents:** [Hardware](#hardware-and-wiring) ·
 [Quick start](#quick-start) · [Testing](#testing) · [Design](#design) ·
 [Attacks](#attacks-insecure-baseline-vs-this-design-m5) ·
-[Fuzzing and stress](#fuzzing-and-stress-testing-m6) · [Known limits](#known-limits) ·
+[Fuzzing and stress](#fuzzing-and-stress-testing-m6) ·
+[Logic analyzer](#logic-analyzer-captures-m7) · [Known limits](#known-limits) ·
 [Layout](#repository-layout) · [Milestones](#milestones)
 
 ## Hardware and wiring
@@ -48,7 +49,8 @@ USB-to-UART adapter (3.3 V logic!)        Circuit Playground Classic
   line shows `junk=0` while the printer times out, no bytes are arriving: check the TX wire.
 * The board has two serial ports: the **adapter** carries the protocol (`--port`), and the
   board's **own USB port** carries uploads and the debug log.
-* Logic analyzer: probe the same two lines plus GND and decode as async serial, 38400 8N1.
+* Logic analyzer: channel 0 on adapter TX (pad #0), channel 1 on pad #1 (adapter RX), plus GND;
+  async serial, 38400 8N1. See [Logic-analyzer captures](#logic-analyzer-captures-m7).
 
 ## Quick start
 
@@ -98,7 +100,9 @@ refuses a cartridge whose counter went backwards; `--baseline` talks to the inse
 | Frame fuzzer | 2,000 corrupted messages through the C parser and core under ASan/UBSan, every reply checked against a reference model | `python host/fuzz.py --sanitize` |
 | Stress | 1,000 print jobs to empty, reset and EEPROM audit every 100 | `python host/stress.py` |
 | Mutation testing | 38 planted bugs (skipped nonce burn, unchecked MAC, buffer overrun, ...) must each fail a test or the fuzzer | `python scripts/mutation_test.py` |
+| Capture decoder | the H5 logic-analyzer decoder on synthetic captures of the simulated cartridge (part of pytest) | `python host/capture.py --target sim --wave sim.csv` |
 | Hardware | the same commands against the board | `printer.py`, `attacks.py`, `fuzz.py`, `stress.py` with `--target board` |
+| Logic analyzer | the bytes on the real wires, decoded from the raw signal and checked against the spec | `capture.py --uart …`, then `la_decode.py` |
 
 ## Design
 
@@ -318,6 +322,44 @@ With `--usb`, the fuzzer also reads the board's debug line before and after: the
 must not change (no watchdog reset during the 2,000 messages), and the board's parser
 counters must match the model. Without `--usb` those two checks are skipped.
 
+## Logic-analyzer captures (M7)
+
+`host/capture.py` drives four scenarios on the board while a logic analyzer records both UART
+lines: PING; a full print job (CHALLENGE → AUTH → CONSUME → CONSUMED); the same CONSUME sent
+again; and a PING with a broken CRC, then a genuine one. It saves every byte the printer sent
+and received.
+
+`host/la_decode.py` reads the analyzer's export of the **raw** signal (Saleae CSV or a VCD from
+PulseView/sigrok) and decodes the UART bits itself rather than trusting the analyzer's decoder,
+so it can also measure each line's real bit rate. It then:
+
+* parses the bytes with the same state machine as `frame.c` and prints every frame field by
+  field, in the layout of the worked example ([PROTOCOL.md §7](docs/PROTOCOL.md#7-worked-example));
+* checks every frame against the spec: TYPE and LEN, one reply per good request, **no** reply to
+  the bad-CRC frame, tag1/tag2/tag3 verified under the development keys, `used' = used + delta`,
+  and ERROR NO_SESSION for the replayed CONSUME;
+* with `--expect`, checks that the bytes on the wire are exactly the printer's transcript;
+* measures bit rates, gaps between bytes inside a frame, frame durations and reply latency.
+
+Predictions to check on the bench: the cartridge transmits at 38,462 baud (+0.16%, the 8 MHz
+clock with U2X cannot make 38,400 exactly) and the adapter at 38,400; AUTH comes about 118 ms
+after its CHALLENGE and CONSUMED about 190 ms after its CONSUME (95 ms of HMAC plus the EEPROM
+commit); PONG and ERROR come in well under 1 ms. A gap of a few hundred µs inside a reply would
+be the NeoPixel ring's `show()` blocking the UART interrupt.
+
+```bash
+python host/capture.py --target sim --out h5.json --wave sim.csv   # rehearsal, no hardware
+python host/la_decode.py sim.csv --expect h5.json
+
+# On the board (design image, provisioned as CartDev1; spends 1 unit):
+python host/capture.py --uart COM9 --out h5_transcript.json        # start recording when asked
+python host/la_decode.py capture.csv --expect h5_transcript.json --out h5_report.md
+```
+
+Channel 0 is printer → cartridge, channel 1 cartridge → printer (other names: `--p2c`,
+`--c2p`; swapped probes are detected and corrected). `la_decode.py` also takes a table of bytes
+already decoded by the analyzer, without the bit-rate measurement.
+
 ## Known limits
 
 These are limits of a general-purpose MCU, not bugs; production hardware closes them with a
@@ -355,6 +397,7 @@ host/
   printer.py       command-line printer
   attacks.py       M5 attack suite (simulated or on the board)
   fuzz.py          M6 frame fuzzer;  stress.py: M6 1,000-job stress test
+  capture.py       M7 capture scenarios;  la_decode.py: logic-analyzer decoder and checker
   coresim.py       the C core via ctypes, on a power-cuttable fake EEPROM; CFirmware = main.cpp's receive loop
   tests/           pytest suite
 scripts/           test_all.sh, mutation_test.py
@@ -372,7 +415,7 @@ TEST_REPORT.md     results of every test level, simulation and board
 | M4 | MAC-verified, power-loss-safe EEPROM usage counter; key provisioned into EEPROM | ✅ verified on the board |
 | M5 | Insecure baseline + replay/clone/tamper/rollback attack suite | ✅ verified on the board, pinned in CI |
 | M6 | CI, frame fuzzer (2,000 messages) and 1,000-job stress test, in simulation and on the board; [TEST_REPORT.md](TEST_REPORT.md) | ✅ verified on the board |
-| M7 | [Protocol spec](docs/PROTOCOL.md) ✅ (draft), [STRIDE threat model](docs/THREAT_MODEL.md) ✅ (draft), [test plan](docs/TEST_PLAN.md) ✅ (draft); logic-analyzer captures pending | in progress |
+| M7 | [Protocol spec](docs/PROTOCOL.md), [STRIDE threat model](docs/THREAT_MODEL.md) and [test plan](docs/TEST_PLAN.md) reviewed against the code ✅; [capture tooling](#logic-analyzer-captures-m7) ✅ (tested in CI); bench captures (H5) pending | in progress |
 
 ## Learning log
 

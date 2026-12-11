@@ -1,17 +1,17 @@
-# device-auth test report (M6)
+# device-auth test report (M6, M7)
 
 These are the results for the levels in [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md). The
 simulation levels run in CI on every push. The board levels (H3, H4) are run by hand on the
 bench.
 
-**Status: M6 complete. Every level passes, in simulation and on the board.**
+**Status: M6 complete: every level passes, in simulation and on the board. M7: docs reviewed, H5 (logic-analyzer captures) pending the bench run.**
 
 | Level | Where | Date | Result |
 |---|---|---|---|
 | L1 Unity, host, ASan + UBSan | CI | every push | pass (see the latest [CI run](https://github.com/mn3040/cryptography/actions/workflows/device-auth.yml)) |
 | L2 Unity, simavr | CI | every push | pass (CI) |
 | L3 Firmware builds (design + baseline) | CI | every push | pass: 20,950 B flash, 1,046 B RAM |
-| L4 pytest (81 cases) | Linux, Python 3.13 | 2026-12-11 | **81 passed** |
+| L4 pytest (91 cases, including the H5 decoder) | Linux, Python 3.13 | 2026-12-11 | **91 passed** |
 | L5 Attack suite, simulated | Linux | 2026-12-11 | **pass**: §2 |
 | L6 Frame fuzzer, simulated, ASan + UBSan | Linux, gcc 13.3 | 2026-12-11 | **pass**: §3 |
 | L7 Stress, simulated | Linux | 2026-12-11 | **pass**: §4 |
@@ -20,6 +20,7 @@ bench.
 | H2 Attack suite, board | Bench | 2026-12-09 | pass: same table as §2 |
 | H3 Frame fuzzer, board | Bench | 2026-12-11 | **pass**: §5 (after fixing defects 1 and 2) |
 | H4 Stress, board | Bench | 2026-12-11 | **pass**: §6 |
+| H5 Logic-analyzer captures | Bench | — | **pending**: §8 (tooling ready and tested on synthetic captures) |
 
 Commit under test for the 2026-12-11 simulation runs: `3d441a9` (main), firmware unchanged
 since.
@@ -165,5 +166,30 @@ A print job (CHALLENGE → AUTH → CONSUME → CONSUMED) takes about 415 ms on 
 | — | fuzzer (M6) | No backtracking after a bad LEN/CRC: a good frame right behind a stray SOF is lost and recovered by the printer's retry | As specified (PROTOCOL §2), documented |
 | — | fuzzer (M6) | Half duplex: the 64-byte RX buffer overflows if the printer pipelines requests during ~120 ms of HMAC work | As specified (PROTOCOL §4), documented |
 
-_Add any failure from H3 or H4 here with its seed and case number. The same seed replays the
+| 3 | M7 doc review | TEST_PLAN listed 54 Unity tests on the host; the host runs 51 (3 are AVR only), simavr 54 with 1 skipped. PROTOCOL §4 said only PING and CHALLENGE are retried; `link.py` retries PROVISION too. `main.cpp` named a `host/provision.py` that does not exist | Docs corrected; no code change |
+
+_Add any failure from H3, H4 or H5 here with its seed and case number. The same seed replays the
 case on the PC under the sanitizers: `python host/fuzz.py --sanitize --seed <S> -v`._
+
+## 8. Logic-analyzer captures (H5)
+
+**Pending the bench run.** Procedure: TEST_PLAN §4 step 7; pass criteria: TEST_PLAN §3.
+
+Rehearsal on the simulated cartridge (`capture.py --target sim --wave sim.csv`, then
+`la_decode.py sim.csv --expect h5.json`): PASS. That run checks the tooling, not the board: the
+waveform is synthesized with the timing PROTOCOL §4 predicts, and the decoder reads it back to the
+exact bytes of the transcript (6 exchanges, all tags verified, the replay answered NO_SESSION,
+no reply to the bad-CRC PING) and recovers the bit rates it was built with (38,400 and 38,462).
+
+| Measurement | Predicted | Board |
+|---|---|---|
+| Adapter (P→C) bit rate | 38,400 baud | |
+| Cartridge (C→P) bit rate | 38,462 baud (+0.16%) | |
+| Largest gap between bytes inside a reply | 0 (or ~300 µs if the NeoPixel refresh lands in a reply) | |
+| PING → PONG latency | < 1 ms | |
+| CHALLENGE → AUTH latency | ~118 ms | |
+| CONSUME → CONSUMED latency | ~190 ms (95 ms HMAC + ~95 ms EEPROM) | |
+| Replayed CONSUME → ERROR NO_SESSION | < 1 ms, no state change | |
+| Bad-CRC PING | no reply | |
+| Bytes on the wire = printer transcript | yes | |
+| `la_decode.py` result | PASS | |

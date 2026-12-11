@@ -1,4 +1,4 @@
-// Cartridge firmware (milestone 4): the Circuit Playground Classic acts as the cartridge.
+// Cartridge firmware: the Circuit Playground Classic acts as the cartridge.
 //
 //   Printer (PC + USB-to-UART adapter)  <--- UART1, 38400 8N1, 3.3 V --->  ATmega32u4
 //        adapter TX -> pad #0 RX (PD2/RXD1)     adapter RX <- pad #1 TX (PD3/TXD1)     GND-GND
@@ -34,7 +34,7 @@ static const uint8_t TC2_MAC[32] PROGMEM = {
     0x5a, 0x00, 0x3f, 0x08, 0x9d, 0x27, 0x39, 0x83, 0x9d, 0xec, 0x58, 0xb9, 0x64, 0xec, 0x38, 0x43};
 
 // No key in this image: the same firmware runs on every cartridge. Each board gets its own
-// identity (cart_id + diversified key) in EEPROM once, with `host/provision.py`. Uploading new
+// identity (cart_id + diversified key) in EEPROM once, with `host/printer.py provision`. Uploading new
 // firmware does not touch EEPROM, so the identity and the usage counter survive updates.
 
 static frame_parser fp;

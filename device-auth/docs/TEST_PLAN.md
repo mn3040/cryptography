@@ -4,6 +4,9 @@ This is what is tested, at which level, where it runs, and what counts as a pass
 in [`TEST_REPORT.md`](../TEST_REPORT.md). Each test traces back to a requirement below or a
 threat in [`THREAT_MODEL.md`](THREAT_MODEL.md).
 
+**Status:** final for M7. Reviewed against the code on 2026-12-11: test counts, commands and
+test names below are the ones in the repository.
+
 ## 1. Requirements under test
 
 | ID | Requirement | Spec |
@@ -25,10 +28,10 @@ threat in [`THREAT_MODEL.md`](THREAT_MODEL.md).
 
 | # | Level | Requirements | Runs on | Pass criterion | Command |
 |---|---|---|---|---|---|
-| L1 | Unity on the host, ASan + UBSan (54 tests: crypto 15, frame 11, cart 12, nv 8, device 8) | RQ1, 2, 4–8, 10 | PC, CI | All pass, no sanitizer report | `cd firmware && pio test -e native` |
-| L2 | Unity in simavr (the same tests as AVR machine code, cycle accurate) | RQ1, 2, 4–8, 12 | PC, CI | All pass | `cd firmware && pio test -e avrsim` |
+| L1 | Unity on the host, ASan + UBSan (51 tests: crypto 14, frame 11, cart 11, nv 8, device 7) | RQ1, 2, 4–8, 10 | PC, CI | All pass, no sanitizer report | `cd firmware && pio test -e native` |
+| L2 | Unity in simavr: the same tests as AVR machine code, cycle accurate, plus 3 AVR-only ones (HMAC and handshake cycle counts, the chip's real EEPROM); 54 in all, `test_sha256_million_a` skipped as host only | RQ1, 2, 4–8, 12 | PC, CI | All pass | `cd firmware && pio test -e avrsim` |
 | L3 | Firmware builds (design and insecure baseline) | RQ12 | PC, CI | Both build, within flash and RAM | `pio run -e device`, `pio run -e device_insecure` |
-| L4 | pytest: C core via ctypes against the independent Python printer (81 cases) | RQ3–8 | PC, CI | All pass | `python -m pytest host/tests` |
+| L4 | pytest: C core via ctypes against the independent Python printer, plus the H5 decoder on synthetic captures (91 cases) | RQ3–8 | PC, CI | All pass | `python -m pytest host/tests` |
 | L5 | Attack suite, simulated cartridge | RQ9 | PC, CI | Every baseline attack BROKEN, every design attack BLOCKED/DETECTED | `python host/attacks.py` |
 | L6 | Frame fuzzer, simulated: 2,000 cases, 15 mutators, seed 1 | RQ2, 4, 5, 10 | PC, CI | See §3 | `python host/fuzz.py --sanitize` |
 | L7 | Stress, simulated: 1,000 jobs, audit every 100 | RQ4–6, 11 | PC, CI | See §3 | `python host/stress.py` |
@@ -37,7 +40,7 @@ threat in [`THREAT_MODEL.md`](THREAT_MODEL.md).
 | H2 | Attack suite on the board (baseline and design) | RQ9 | Bench | Same table as L5 | `attacks.py --target board` |
 | H3 | Frame fuzzer on the board | RQ2, 10, 11 | Bench | See §3, plus the debug-line checks | `fuzz.py --target board --usb …` |
 | H4 | Stress on the board | RQ4–6, 11 | Bench | See §3 | `stress.py --target board` |
-| H5 | Logic-analyzer captures (M7) | RQ2, 3, 12 | Bench | Decoded frames match PROTOCOL §7 in structure. Byte time and response latency measured | Analyzer on TX, RX, GND at 38400 8N1 |
+| H5 | Logic-analyzer captures (M7) | RQ2, 3, 12 | Bench | See §3 | `capture.py --uart …`, then `la_decode.py <export> --expect …` |
 
 `scripts/test_all.sh` runs L1–L7. CI ([`device-auth.yml`](../../.github/workflows/device-auth.yml))
 runs it plus L8 on every push that touches `device-auth/`.
@@ -65,11 +68,27 @@ At the end:
 * every session's Nk is distinct;
 * job 1,001 is refused with ERROR RANGE and changes nothing.
 
+**Logic-analyzer captures (H5)**, decoded from the raw signal by `la_decode.py`:
+* the capture holds the four scenarios `capture.py` drives: PING; a full print job (CHALLENGE →
+  AUTH → CONSUME → CONSUMED); the same CONSUME again; a PING with a bad CRC followed by a
+  genuine PING;
+* the bytes on the wire equal the printer's transcript, exchange for exchange (`--expect`);
+* 0 UART framing errors and no bytes outside a frame on either line;
+* every frame has the TYPE and LEN of PROTOCOL §3, each good request has exactly one reply of
+  the right type, and the bad-CRC PING has none (§2);
+* tag1, tag2 and tag3 verify under the development keys and CONSUMED reports used + 1;
+* the replayed CONSUME is answered ERROR NO_SESSION;
+* measured and recorded: each line's bit rate (expected 38,400 for the adapter and 38,462,
+  +0.16%, for the cartridge), the largest gap between bytes inside a frame, and the latency of
+  each reply (expected about 118 ms for AUTH, about 190 ms for CONSUMED including the EEPROM
+  commit, and well under 1 ms for PONG and ERROR).
+
 ## 4. Bench setup and procedure
 
 Equipment: Circuit Playground Classic, a CP2102 USB-to-UART adapter set to 3.3 V, two USB
-cables, a PC with PlatformIO and `host/requirements.txt`. For H5, a logic analyzer
-(protocol decoder: async serial).
+cables, a PC with PlatformIO and `host/requirements.txt`. For H5, a logic analyzer with two
+channels that samples at 1 MS/s or more (a 24 MHz Saleae-compatible one is plenty; 4 MS/s or
+more for a bit-rate measurement good to 0.1%).
 
 1. Wire it as in the README (adapter TX → pad #0, adapter RX ← pad #1, GND to GND).
 2. Find the two ports with `python -m serial.tools.list_ports -v`. The adapter (10C4:EA60) is
@@ -80,6 +99,16 @@ cables, a PC with PlatformIO and `host/requirements.txt`. For H5, a logic analyz
 5. Run H1 → H4 in order, each with `--out` to save its table.
 6. Record the commit hash, the PONG version, and the debug line before and after each run in
    `TEST_REPORT.md`.
+7. **H5:** probe channel 0 on the adapter's TX (= pad #0), channel 1 on pad #1 (= adapter RX),
+   and the analyzer's ground on GND. Sample at 4 MS/s or more for about 5 s. Run
+   `python host/capture.py --uart COM9 --out h5_transcript.json`, start the recording when it
+   asks, press Enter, and stop the recording when it finishes (about 2 s). Export the two
+   digital channels: Saleae Logic 2, File → Export Data → CSV; PulseView, File → Export →
+   Value Change Dump. Then
+   `python host/la_decode.py capture.csv --expect h5_transcript.json --out h5_report.md`.
+   Keep a screenshot of the full print job and of the replay with the analyzer's own
+   async-serial decoder on, for the report. Rehearse without hardware:
+   `python host/capture.py --target sim --out h5.json --wave sim.csv`.
 
 **Destructive steps:** H2 and H4 wipe EEPROM. Both leave the board provisioned as `CartDev1`
 (H4 unless `--keep`).
@@ -89,8 +118,9 @@ cables, a PC with PlatformIO and `host/requirements.txt`. For H5, a logic analyz
 * **M6 done:** L1–L8 green in CI on the milestone commit, H3 and H4 pass on the board, and
   `TEST_REPORT.md` holds both board results.
 * **M7 done:** H5 captures for PING, a full print job (CHALLENGE → CONSUMED), a replayed CONSUME
-  (ERROR NO_SESSION) and a framing error (no reply), annotated against PROTOCOL §7; this plan,
-  the protocol spec and the threat model reviewed against the final code.
+  (ERROR NO_SESSION) and a framing error (no reply), annotated against PROTOCOL §7 by
+  `la_decode.py` with a PASS, and the report in `TEST_REPORT.md`; this plan, the protocol spec
+  and the threat model reviewed against the final code (done 2026-12-11).
 
 ## 6. Known gaps in coverage
 

@@ -5,6 +5,9 @@ Each threat is either mitigated (with the code and the test that show it), detec
 as a residual risk with what would close it. Background reasoning: Session 1 of
 [`LEARNING_LOG.md`](../LEARNING_LOG.md).
 
+**Status:** final for M7. Reviewed against the code on 2026-12-11: every test cited as
+evidence exists under the name given, and every mitigation is in the code where stated.
+
 ## 1. System and scope
 
 ```
