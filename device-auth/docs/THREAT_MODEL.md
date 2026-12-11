@@ -93,7 +93,8 @@ Status: **M** = mitigated, **D** = detected (by the printer), **R** = residual r
 | # | Threat | Status | Mitigation | Evidence |
 |---|---|---|---|---|
 | D1 | Garbage, truncated, oversized or stalled frames | M | LEN checked before buffering, CRC, 50 ms inter-byte timeout, resync on SOF, no reply to framing errors | Fuzzer: 2,000 cases, genuine PING answered after every one, ASan/UBSan clean |
-| D2 | Request that hangs the firmware | M | 1 s watchdog | Fuzzer with `--usb` on the board: boot count must not change (**board run pending**) |
+| D2 | Request that hangs the firmware | M | 1 s watchdog | Board fuzzer with `--usb`: 2,000 cases, boot count 10 → 10 |
+| D2a | Debug channel stalls the protocol (host stops reading the USB port) | M | Debug line built in RAM and sent only as fast as the endpoint has room; never waits | Found by the board fuzzer (watchdog reset), fixed in `main.cpp`, TEST_REPORT defect 1 |
 | D3 | Flooding faster than the cartridge reads | M / R | 64-byte RX buffer, bytes dropped. The printer is half duplex and retries | Documented in `PROTOCOL.md` §4 |
 | D4 | Wear out EEPROM with repeated boots or consumes | R (accepted) | 8-slot ring gives about 800k commits and boots. `eeprom_update_byte` skips unchanged cells | Wear arithmetic in `nv.h` |
 | D5 | Exhaust the 32-bit nonce counter | M | Refuse (RANGE) rather than wrap | `test_nonce_sequence_never_wraps` (Unity) |

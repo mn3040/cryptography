@@ -4,7 +4,7 @@ These are the results for the levels in [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md)
 simulation levels run in CI on every push. The board levels (H3, H4) are run by hand on the
 bench.
 
-**Status: simulation complete; board runs H3 (fuzzer) and H4 (stress) pending.**
+**Status: M6 complete. Every level passes, in simulation and on the board.**
 
 | Level | Where | Date | Result |
 |---|---|---|---|
@@ -18,8 +18,8 @@ bench.
 | L8 Mutation testing (38 mutants) | CI | every push | pass (CI): all caught |
 | H1 Board smoke test, `loop 100` | Bench | M3/M4 | pass, 0 timeouts |
 | H2 Attack suite, board | Bench | 2026-12-09 | pass: same table as §2 |
-| **H3 Frame fuzzer, board** | Bench | | **pending**: §5 |
-| **H4 Stress, board** | Bench | | **pending**: §6 |
+| H3 Frame fuzzer, board | Bench | 2026-12-11 | **pass**: §5 (after fixing defects 1 and 2) |
+| H4 Stress, board | Bench | 2026-12-11 | **pass**: §6 |
 
 Commit under test for the 2026-12-11 simulation runs: `3d441a9` (main), firmware unchanged
 since.
@@ -28,10 +28,10 @@ since.
 
 | | Simulation | Board |
 |---|---|---|
-| Host | Linux x86-64, Python 3.13, gcc 13.3 (CI: ubuntu-latest, Python 3.12) | _fill in: OS, Python version_ |
+| Host | Linux x86-64, Python 3.13, gcc 13.3 (CI: ubuntu-latest, Python 3.12) | Windows, Python 3.14, PlatformIO avrdude 6.3 |
 | Target | C core via ctypes (`coresim.CFirmware`), ASan + UBSan | Circuit Playground Classic, ATmega32u4 @ 8 MHz |
 | Link | in-process, fake clock | CP2102 at 38400 8N1, 3.3 V |
-| Firmware | — | `pio run -e device`, PONG version 1 |
+| Firmware | — | `pio run -e device` at `fa38b5f` (20,950 B flash), PONG version 1, fuses E:CB H:D0 L:FF |
 
 ## 2. Attack suite (L5, simulated)
 
@@ -94,52 +94,74 @@ The board run (H2, 2026-12-09) gave the same outcome for every row.
 
 **PASS**
 
-## 5. Frame fuzzer on the board (H3): pending
+## 5. Frame fuzzer on the board (H3)
 
-```
-python host/fuzz.py --target board --uart <ADAPTER_PORT> --usb <BOARD_PORT> --out fuzz_board.md
-```
+`python host/fuzz.py --target board --uart COM10 --usb COM11 --out fuzz_board.md`:
+seed 1, 2,000 corrupted messages, firmware `fa38b5f`.
 
-_Paste the contents of `fuzz_board.md` here, then fill in:_
-
-| Check | Result |
-|---|---|
-| Date / commit | |
-| Seed, cases | 1, 2000 |
-| Accepted as CONSUME | |
-| `used` before / after | |
-| Genuine PING after every case | / 2000 |
-| Parser counters (debug line) match the model | |
-| Boot count before / after (no watchdog reset) | |
-| Run time | |
-| Result | |
-
-## 6. Stress on the board (H4): pending
-
-```
-python host/stress.py --target board --uart <ADAPTER_PORT> --usb <BOARD_PORT> --out stress_board.md
-```
-
-_Paste the contents of `stress_board.md` here, then fill in:_
+| Mutator | Cases | Passed CRC | ERROR replies | PONG/AUTH replies | Failures |
+|---|---:|---:|---:|---:|---:|
+| bitflip | 168 | 0 | 0 | 0 | 0 |
+| byte | 172 | 0 | 0 | 0 | 0 |
+| truncate | 167 | 0 | 0 | 0 | 0 |
+| extend | 63 | 63 | 0 | 63 | 0 |
+| len | 170 | 0 | 0 | 0 | 0 |
+| oversize | 175 | 0 | 0 | 0 | 0 |
+| crc | 169 | 0 | 0 | 0 | 0 |
+| payload+crc | 172 | 172 | 141 | 31 | 0 |
+| resize+crc | 171 | 171 | 171 | 0 | 0 |
+| type+crc | 155 | 155 | 155 | 0 | 0 |
+| garbage | 166 | 0 | 0 | 0 | 0 |
+| noise+frame | 61 | 61 | 0 | 61 | 0 |
+| sof-storm | 56 | 15 | 0 | 15 | 0 |
+| stall | 71 | 0 | 0 | 0 | 0 |
+| glued | 64 | 64 | 0 | 64 | 0 |
+| **total** | **2000** | **701** | **467** | **234** | **0** |
 
 | Check | Result |
 |---|---|
-| Date / commit | |
-| Authenticated print jobs | / 1000 |
-| Link timeouts / retries | |
-| Resets with EEPROM audit | |
-| Cartridge nonces distinct | |
-| Job 1001 refused with RANGE | |
-| Time per job (median / p99 / max) | |
-| Total time | |
-| Result | |
+| Accepted as CONSUME | **0** |
+| `used` before / after | 3 / 3 |
+| Genuine PING after every case | 2000 / 2000 |
+| Boot count before / after | 10 / 10 (no watchdog reset) |
+| Parser counters on the board vs. model | **equal**: frames 3765, crc 563, len 455, timeout 299, junk 36084 |
+| Run time | 1712 s (28.5 min) |
+| Result | **PASS** |
+
+The per-mutator table is identical to the simulator's (§3) case for case: the same seed gave
+the same 701 frames through framing and the same 467 ERROR / 234 PONG/AUTH replies on the real
+ATmega32u4 as on the C core under the sanitizers.
+
+## 6. Stress on the board (H4)
+
+`python host/stress.py --target board --uart COM10 --usb COM11 --out stress_board.md`
+
+| Check | Result |
+|---|---|
+| Authenticated print jobs | 1000 of 1000 succeeded, counter +1 each |
+| Link timeouts / retries | 0 |
+| Resets with EEPROM audit | 10: newest MAC-valid record matched every time, boot count 1 → 11 (+1 per reset) |
+| Counter after each reset | matched (AUTH) |
+| Cartridge nonces | 1012 sessions, 1012 distinct |
+| Job 1001 on the empty cartridge | refused with ERROR RANGE, used stays 1000 |
+| Time per job | min 374 ms, median 415 ms, p99 425 ms, max 450 ms |
+| Total | 473 s |
+| Result | **PASS** |
+
+At each audit the EEPROM record's seq was used + boot + 1 (for example seq 1012 at
+used 1000, boot 11): one record per consume and one per boot, nothing else written. Afterwards
+the board was erased and provisioned again as CartDev1 (used = 0).
+
+A print job (CHALLENGE → AUTH → CONSUME → CONSUMED) takes about 415 ms on the board, against
+118 + 95 ms of computation measured in simavr. The rest is the EEPROM commit (~28 byte writes at
+~3.4 ms, about 95 ms), the wire time, and the CP2102's USB latency on Windows.
 
 ## 7. Defects found
 
 | # | Found by | Description | Status |
 |---|---|---|---|
-| 1 | board fuzzer (H3, first attempt, 2026-12-11) | **Watchdog reset from the USB debug line.** Seed 1, case #7 (and #8): no reply, boot count 7 → 8. After the fuzzer read the debug line on the board's USB port and closed it, Windows left DTR set. Three seconds later `debug_status()` printed the next line one character per `USB_Send()` call. Each call waits up to 250 ms for a host that was no longer reading, so loop() stalled past the 1 s watchdog. The simulator cannot see this: it has no USB stack. The same run also showed that `fuzz.py` aborted instead of recording a failure when the genuine CHALLENGE before a CONSUME case went unanswered | Fixed in `main.cpp`: the line is built in RAM and sent only as fast as the endpoint has room, never waiting; a line not taken within 500 ms is dropped. `fuzz.py` now records that case as a failure and continues. **Re-tested on the board: seed 1, 20 cases, no reset (boot 10 → 10), 20/20 PINGs answered** |
-| 2 | board fuzzer (H3, re-test) | **Fuzzer accounting:** board parser counters off by one (frames 34 vs. model 33; every other counter equal). The board's "before" status line is read when the target opens, before the run's first genuine CHALLENGE, and that CHALLENGE was never counted. The simulator took its baseline after it, so it never showed | Fixed in `fuzz.py`: baseline taken before the first CHALLENGE on both targets, and that frame is counted |
+| 1 | board fuzzer (H3, first attempt, 2026-12-11) | **Watchdog reset from the USB debug line.** Seed 1, case #7 (and #8): no reply, boot count 7 → 8. After the fuzzer read the debug line on the board's USB port and closed it, Windows left DTR set. Three seconds later `debug_status()` printed the next line one character per `USB_Send()` call. Each call waits up to 250 ms for a host that was no longer reading, so loop() stalled past the 1 s watchdog. The simulator cannot see this: it has no USB stack. The same run also showed that `fuzz.py` aborted instead of recording a failure when the genuine CHALLENGE before a CONSUME case went unanswered | Fixed in `main.cpp`: the line is built in RAM and sent only as fast as the endpoint has room, never waiting; a line not taken within 500 ms is dropped. `fuzz.py` now records that case as a failure and continues. **Fixed and re-tested on the board: seed 1, 20 cases, no reset (boot 10 → 10), 20/20 PINGs answered** |
+| 2 | board fuzzer (H3, re-test) | **Fuzzer accounting:** board parser counters off by one (frames 34 vs. model 33; every other counter equal). The board's "before" status line is read when the target opens, before the run's first genuine CHALLENGE, and that CHALLENGE was never counted. The simulator took its baseline after it, so it never showed | Fixed in `fuzz.py`: baseline taken before the first CHALLENGE on both targets, and that frame is counted. Full board run: counters equal |
 | — | fuzzer (M6) | No backtracking after a bad LEN/CRC: a good frame right behind a stray SOF is lost and recovered by the printer's retry | As specified (PROTOCOL §2), documented |
 | — | fuzzer (M6) | Half duplex: the 64-byte RX buffer overflows if the printer pipelines requests during ~120 ms of HMAC work | As specified (PROTOCOL §4), documented |
 

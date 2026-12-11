@@ -266,6 +266,12 @@ the same mutations to the board, so a board failure can be replayed on the PC.
 | Parser counters vs. model | equal |
 | ASan / UBSan reports | none |
 
+**On the board (2026-12-11):** the same 2,000 cases gave the same table: 0 accepted, 2,000/2,000
+PINGs answered, no reset (boot count unchanged), and the board's own parser counters equal to
+the model's. The first board run found a bug the simulator could not: the USB debug line could
+block long enough to trip the watchdog when the PC stopped reading the port. It is fixed in
+`main.cpp` ([TEST_REPORT.md](TEST_REPORT.md), defect 1).
+
 `scripts/mutation_test.py` also plants 7 bugs for the fuzzer to find (LEN bound off by one,
 LEN never checked, CRC never checked, no timeout, CONSUME tag or length never checked, PONG
 writing past the response buffer). It finds all 7. The last one leaves every reply byte
@@ -293,8 +299,9 @@ genuine AUTH must report the same `used`. At the end, job 1,001 must be refused 
 RANGE without changing anything. Afterwards the board is erased and provisioned again as
 CartDev1 (used = 0) unless `--keep` is given.
 
-On the simulator (CI) it passes: 1,000 jobs, 10 resets with audit (boot 1 → 11), 1,012
-sessions with 1,012 distinct nonces, job 1,001 refused. It catches a nonce that ignores the
+On the simulator (CI) and on the board (2026-12-11) it passes: 1,000 jobs, 10 resets with
+audit (boot 1 → 11), 1,012 sessions with 1,012 distinct nonces, job 1,001 refused. On the board
+a job takes 415 ms (median; p99 425 ms) and the run 8 minutes. It catches a nonce that ignores the
 boot count (a repeat after the first reset) and a boot that loads the oldest record instead
 of the newest.
 
@@ -364,7 +371,7 @@ TEST_REPORT.md     results of every test level, simulation and board
 | M3 | Challenge-response protocol over hardware UART, watchdog, power-on self-test | ✅ verified on the board |
 | M4 | MAC-verified, power-loss-safe EEPROM usage counter; key provisioned into EEPROM | ✅ verified on the board |
 | M5 | Insecure baseline + replay/clone/tamper/rollback attack suite | ✅ verified on the board, pinned in CI |
-| M6 | CI ✅, frame fuzzer (2,000 messages) ✅ and 1,000-job stress test ✅ in simulation and CI; [TEST_REPORT.md](TEST_REPORT.md) ✅; board runs pending | in progress |
+| M6 | CI, frame fuzzer (2,000 messages) and 1,000-job stress test, in simulation and on the board; [TEST_REPORT.md](TEST_REPORT.md) | ✅ verified on the board |
 | M7 | [Protocol spec](docs/PROTOCOL.md) ✅ (draft), [STRIDE threat model](docs/THREAT_MODEL.md) ✅ (draft), [test plan](docs/TEST_PLAN.md) ✅ (draft); logic-analyzer captures pending | in progress |
 
 ## Learning log
