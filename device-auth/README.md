@@ -104,7 +104,8 @@ refuses a cartridge whose counter went backwards; `--baseline` talks to the inse
 
 ### Protocol
 
-`firmware/lib/devcore/cart.h` has the field-by-field definition and the reason for each field.
+[`docs/PROTOCOL.md`](docs/PROTOCOL.md) is the full specification, with a worked example of every
+frame; `firmware/lib/devcore/cart.h` has the field-by-field definition in the code.
 
 ```
 P → C  CHALLENGE  Np(16)
@@ -350,6 +351,8 @@ host/
   coresim.py       the C core via ctypes, on a power-cuttable fake EEPROM; CFirmware = main.cpp's receive loop
   tests/           pytest suite
 scripts/           test_all.sh, mutation_test.py
+docs/              PROTOCOL.md, THREAT_MODEL.md (STRIDE), TEST_PLAN.md
+TEST_REPORT.md     results of every test level, simulation and board
 ```
 
 ## Milestones
@@ -361,8 +364,8 @@ scripts/           test_all.sh, mutation_test.py
 | M3 | Challenge-response protocol over hardware UART, watchdog, power-on self-test | ✅ verified on the board |
 | M4 | MAC-verified, power-loss-safe EEPROM usage counter; key provisioned into EEPROM | ✅ verified on the board |
 | M5 | Insecure baseline + replay/clone/tamper/rollback attack suite | ✅ verified on the board, pinned in CI |
-| M6 | CI ✅, frame fuzzer (2,000 messages) ✅ and 1,000-job stress test ✅ in simulation and CI; board runs pending; TEST_REPORT.md | in progress |
-| M7 | Logic-analyzer captures, protocol spec, STRIDE threat model, test plan | |
+| M6 | CI ✅, frame fuzzer (2,000 messages) ✅ and 1,000-job stress test ✅ in simulation and CI; [TEST_REPORT.md](TEST_REPORT.md) ✅; board runs pending | in progress |
+| M7 | [Protocol spec](docs/PROTOCOL.md) ✅ (draft), [STRIDE threat model](docs/THREAT_MODEL.md) ✅ (draft), [test plan](docs/TEST_PLAN.md) ✅ (draft); logic-analyzer captures pending | in progress |
 
 ## Learning log
 

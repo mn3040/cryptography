@@ -1,0 +1,145 @@
+# device-auth test report (M6)
+
+These are the results for the levels in [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md). The
+simulation levels run in CI on every push. The board levels (H3, H4) are run by hand on the
+bench.
+
+**Status: simulation complete; board runs H3 (fuzzer) and H4 (stress) pending.**
+
+| Level | Where | Date | Result |
+|---|---|---|---|
+| L1 Unity, host, ASan + UBSan | CI | every push | pass (see the latest [CI run](https://github.com/mn3040/cryptography/actions/workflows/device-auth.yml)) |
+| L2 Unity, simavr | CI | every push | pass (CI) |
+| L3 Firmware builds (design + baseline) | CI | every push | pass (CI): 20.8 KB flash, 918 B RAM |
+| L4 pytest (81 cases) | Linux, Python 3.13 | 2026-12-11 | **81 passed** |
+| L5 Attack suite, simulated | Linux | 2026-12-11 | **pass**: §2 |
+| L6 Frame fuzzer, simulated, ASan + UBSan | Linux, gcc 13.3 | 2026-12-11 | **pass**: §3 |
+| L7 Stress, simulated | Linux | 2026-12-11 | **pass**: §4 |
+| L8 Mutation testing (38 mutants) | CI | every push | pass (CI): all caught |
+| H1 Board smoke test, `loop 100` | Bench | M3/M4 | pass, 0 timeouts |
+| H2 Attack suite, board | Bench | 2026-12-09 | pass: same table as §2 |
+| **H3 Frame fuzzer, board** | Bench | | **pending**: §5 |
+| **H4 Stress, board** | Bench | | **pending**: §6 |
+
+Commit under test for the 2026-12-11 simulation runs: `3d441a9` (main), firmware unchanged
+since.
+
+## 1. Environment
+
+| | Simulation | Board |
+|---|---|---|
+| Host | Linux x86-64, Python 3.13, gcc 13.3 (CI: ubuntu-latest, Python 3.12) | _fill in: OS, Python version_ |
+| Target | C core via ctypes (`coresim.CFirmware`), ASan + UBSan | Circuit Playground Classic, ATmega32u4 @ 8 MHz |
+| Link | in-process, fake clock | CP2102 at 38400 8N1, 3.3 V |
+| Firmware | — | `pio run -e device`, PONG version 1 |
+
+## 2. Attack suite (L5, simulated)
+
+| Attack | Build | Outcome | Evidence |
+|---|---|---|---|
+| replay | baseline | **BROKEN** | 5 print jobs accepted from one recorded transcript; the cartridge stays at used=110 |
+| clone | baseline | **BROKEN** | new cart_id CLONE001 built from one stolen key accepted as genuine with used=0 |
+| tamper | baseline | **BROKEN** | cartridge refilled from used=640 to used=0 |
+| rollback | baseline | **BROKEN** | counter rolled back from used=900 to used=200 |
+| replay | secure | **BLOCKED** | replayed AUTH rejected (AUTH tag mismatch): the tag covers the printer's fresh nonce |
+| clone | secure | **BLOCKED** | new cart_id rejected (diversified keys); a copy of the victim's own identity was caught by the ledger (reports used=0, printer already saw used=300) |
+| tamper | secure | **BLOCKED** | no counter record verifies: device refuses to work (ERROR STORAGE), fail closed |
+| rollback | secure | **DETECTED** | printer refused the cartridge: reports used=200, printer already saw used=900 |
+| rollback (no ledger) | secure | **BROKEN** | known limit: a MAC proves who wrote a record, not when |
+
+The board run (H2, 2026-12-09) gave the same outcome for every row.
+
+## 3. Frame fuzzer (L6, simulated)
+
+`python host/fuzz.py --sanitize`: seed 1, 2,000 corrupted messages.
+
+| Mutator | Cases | Passed CRC | ERROR replies | PONG/AUTH replies | Failures |
+|---|---:|---:|---:|---:|---:|
+| bitflip | 168 | 0 | 0 | 0 | 0 |
+| byte | 172 | 0 | 0 | 0 | 0 |
+| truncate | 167 | 0 | 0 | 0 | 0 |
+| extend | 63 | 63 | 0 | 63 | 0 |
+| len | 170 | 0 | 0 | 0 | 0 |
+| oversize | 175 | 0 | 0 | 0 | 0 |
+| crc | 169 | 0 | 0 | 0 | 0 |
+| payload+crc | 172 | 172 | 141 | 31 | 0 |
+| resize+crc | 171 | 171 | 171 | 0 | 0 |
+| type+crc | 155 | 155 | 155 | 0 | 0 |
+| garbage | 166 | 0 | 0 | 0 | 0 |
+| noise+frame | 61 | 61 | 0 | 61 | 0 |
+| sof-storm | 56 | 15 | 0 | 15 | 0 |
+| stall | 71 | 0 | 0 | 0 | 0 |
+| glued | 64 | 64 | 0 | 64 | 0 |
+| **total** | **2000** | **701** | **467** | **234** | **0** |
+
+* Accepted as CONSUME: **0**. Counter: used=110 before and after.
+* Genuine PING after every case: 2000 / 2000 answered.
+* Parser counters match the model: frames_ok 5724, err_crc 563, err_len 454, err_timeout 299,
+  bytes_dropped 36073.
+* AddressSanitizer + UBSan: no reports. Run time 0.4 s.
+* **PASS**
+
+## 4. Stress (L7, simulated)
+
+`python host/stress.py`
+
+| Check | Result |
+|---|---|
+| Authenticated print jobs | 1000 of 1000 succeeded, counter +1 each |
+| Link timeouts / retries | 0 |
+| Resets with EEPROM audit | 10: newest MAC-valid record matched every time, boot count 1 → 11 (+1 per reset) |
+| Counter after each reset | matched (AUTH) |
+| Cartridge nonces | 1012 sessions, 1012 distinct |
+| Job 1001 on the empty cartridge | refused with ERROR RANGE, used stays 1000 |
+
+**PASS**
+
+## 5. Frame fuzzer on the board (H3): pending
+
+```
+python host/fuzz.py --target board --uart <ADAPTER_PORT> --usb <BOARD_PORT> --out fuzz_board.md
+```
+
+_Paste the contents of `fuzz_board.md` here, then fill in:_
+
+| Check | Result |
+|---|---|
+| Date / commit | |
+| Seed, cases | 1, 2000 |
+| Accepted as CONSUME | |
+| `used` before / after | |
+| Genuine PING after every case | / 2000 |
+| Parser counters (debug line) match the model | |
+| Boot count before / after (no watchdog reset) | |
+| Run time | |
+| Result | |
+
+## 6. Stress on the board (H4): pending
+
+```
+python host/stress.py --target board --uart <ADAPTER_PORT> --usb <BOARD_PORT> --out stress_board.md
+```
+
+_Paste the contents of `stress_board.md` here, then fill in:_
+
+| Check | Result |
+|---|---|
+| Date / commit | |
+| Authenticated print jobs | / 1000 |
+| Link timeouts / retries | |
+| Resets with EEPROM audit | |
+| Cartridge nonces distinct | |
+| Job 1001 refused with RANGE | |
+| Time per job (median / p99 / max) | |
+| Total time | |
+| Result | |
+
+## 7. Defects found
+
+| # | Found by | Description | Status |
+|---|---|---|---|
+| — | fuzzer (M6) | No backtracking after a bad LEN/CRC: a good frame right behind a stray SOF is lost and recovered by the printer's retry | As specified (PROTOCOL §2), documented |
+| — | fuzzer (M6) | Half duplex: the 64-byte RX buffer overflows if the printer pipelines requests during ~120 ms of HMAC work | As specified (PROTOCOL §4), documented |
+
+_Add any failure from H3 or H4 here with its seed and case number. The same seed replays the
+case on the PC under the sanitizers: `python host/fuzz.py --sanitize --seed <S> -v`._
