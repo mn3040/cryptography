@@ -391,7 +391,17 @@ def run(target, n: int, seed: int, deep_every: int, verbose: bool = False) -> tu
     stats0 = target.parser_stats() if isinstance(target, SimTarget) else None
     cases = []
     for i in range(n):
-        case, _ = make_case(seed, i, printer, model)
+        try:
+            case, _ = make_case(seed, i, printer, model)
+        except (cp.LinkTimeout, cp.CartError, cp.ProtocolError, cp.AuthFailed) as e:
+            # the genuine session a CONSUME case attacks could not be set up: record it as a
+            # failure (the cartridge stopped answering) instead of aborting the whole run
+            model.session, model.genuine_consume = False, None
+            case = Case(i, "consume", "(setup)", [],
+                        problem=f"genuine CHALLENGE before the case failed: {e}")
+            cases.append(case)
+            print(f"[FAIL] #{i:4d} consume   (setup)\n        -> {case.problem}")
+            continue
         if case.base == "consume":
             genuine_frames += 1
         # model: what the parser makes of the bytes, and what the cartridge says to each frame
@@ -457,7 +467,7 @@ def report(cases: list[Case], summary: dict, target_name: str, seed: int, extra:
         r["fail"] += bool(c.problem)
     rows = ["| Mutator | Cases | Frames that passed CRC | ERROR replies | PONG/AUTH replies | Failures |",
             "|---|---:|---:|---:|---:|---:|"]
-    for m in MUTATORS:
+    for m in [*MUTATORS, *(['(setup)'] if '(setup)' in by else [])]:
         r = by[m]
         rows.append(f"| {m} | {r['cases']} | {r['frames']} | {r['ERROR']} | "
                     f"{r['PONG'] + r['AUTH']} | {r['fail']} |")

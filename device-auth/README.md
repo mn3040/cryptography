@@ -15,7 +15,7 @@ shows what each defence is for: four attacks break it, and the real design stops
 | Hardware | ATmega32u4 @ 8 MHz (2.5 KB RAM, 28 KB flash, 1 KB EEPROM), CP2102 UART adapter, 38400 8N1 |
 | Crypto | SHA-256 and HMAC-SHA-256 written in C; 128-bit nonces and tags; per-cartridge keys |
 | Speed (cycle-accurate simulator) | authenticate 118 ms, record usage 95 ms |
-| Firmware size | 20.8 KB flash, 918 B RAM (including the LED ring and buzzer feedback) |
+| Firmware size | 20.9 KB flash, 1,046 B RAM (including the LED ring and buzzer feedback) |
 | Verified on the board | provisioning, authentication, 100-job runs, all four attacks (below) |
 | Tests | Unity on the host (ASan/UBSan) and in simavr, pytest against an independent Python implementation, power cuts at every EEPROM byte, mutation testing, attack suite, 2,000-message frame fuzzer, 1,000-job stress test: all in CI |
 

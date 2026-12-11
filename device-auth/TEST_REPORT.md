@@ -10,7 +10,7 @@ bench.
 |---|---|---|---|
 | L1 Unity, host, ASan + UBSan | CI | every push | pass (see the latest [CI run](https://github.com/mn3040/cryptography/actions/workflows/device-auth.yml)) |
 | L2 Unity, simavr | CI | every push | pass (CI) |
-| L3 Firmware builds (design + baseline) | CI | every push | pass (CI): 20.8 KB flash, 918 B RAM |
+| L3 Firmware builds (design + baseline) | CI | every push | pass: 20,950 B flash, 1,046 B RAM |
 | L4 pytest (81 cases) | Linux, Python 3.13 | 2026-12-11 | **81 passed** |
 | L5 Attack suite, simulated | Linux | 2026-12-11 | **pass**: §2 |
 | L6 Frame fuzzer, simulated, ASan + UBSan | Linux, gcc 13.3 | 2026-12-11 | **pass**: §3 |
@@ -138,6 +138,7 @@ _Paste the contents of `stress_board.md` here, then fill in:_
 
 | # | Found by | Description | Status |
 |---|---|---|---|
+| 1 | board fuzzer (H3, first attempt, 2026-12-11) | **Watchdog reset from the USB debug line.** Seed 1, case #7 (and #8): no reply, boot count 7 → 8. After the fuzzer read the debug line on the board's USB port and closed it, Windows left DTR set. Three seconds later `debug_status()` printed the next line one character per `USB_Send()` call. Each call waits up to 250 ms for a host that was no longer reading, so loop() stalled past the 1 s watchdog. The simulator cannot see this: it has no USB stack. The same run also showed that `fuzz.py` aborted instead of recording a failure when the genuine CHALLENGE before a CONSUME case went unanswered | Fixed in `main.cpp`: the line is built in RAM and sent only as fast as the endpoint has room, never waiting; a line not taken within 500 ms is dropped. `fuzz.py` now records that case as a failure and continues. **Re-test on the board pending** |
 | — | fuzzer (M6) | No backtracking after a bad LEN/CRC: a good frame right behind a stray SOF is lost and recovered by the printer's retry | As specified (PROTOCOL §2), documented |
 | — | fuzzer (M6) | Half duplex: the 64-byte RX buffer overflows if the printer pipelines requests during ~120 ms of HMAC work | As specified (PROTOCOL §4), documented |
 

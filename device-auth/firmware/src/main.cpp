@@ -97,29 +97,69 @@ static void handle_frame()
     else if (rtype == CART_T_ERROR) n_rejected++;
 }
 
-// Debug status on USB, only when a terminal is open and there is room: the debug channel
-// must never be able to block the protocol.
+// Debug status on USB. The debug channel must never be able to block the protocol.
+//
+// The Arduino core's USB_Send() waits up to 250 ms PER CALL for the host to take the data,
+// and Serial.print(F("...")) makes one call per character. If the host stops reading while
+// DTR is still set (Windows can leave it set after a program closes the port), printing one
+// ~110-character line could block for seconds, and the 1 s watchdog reset the chip. The M6
+// board fuzzer hit exactly that: boot count +1 a few seconds after it read this line.
+//
+// So the line is built in RAM and sent a piece at a time, never more than the USB endpoint
+// can take right now (availableForWrite), so Serial.write() never waits. A line the host has
+// not taken within 500 ms is dropped, so a reader never gets stale counters.
+static char dbg[128];
+static uint8_t dbg_len, dbg_pos;
+
+static void dbg_str(const __FlashStringHelper *s)
+{
+    const char *p = (const char *)s;
+    for (char ch; (ch = (char)pgm_read_byte(p++)) != 0 && dbg_len < sizeof dbg;)
+        dbg[dbg_len++] = ch;
+}
+
+static void dbg_num(const __FlashStringHelper *label, uint32_t v)
+{
+    char num[11];
+    dbg_str(label);
+    ultoa(v, num, 10);
+    for (const char *p = num; *p && dbg_len < sizeof dbg; p++) dbg[dbg_len++] = *p;
+}
+
 static void debug_status()
 {
     static uint32_t last;
-    if (!Serial || Serial.availableForWrite() < 60 || millis() - last < 3000) return;
+    if (dbg_pos < dbg_len) {                       // a line is still going out
+        int room = Serial.availableForWrite();
+        if (!Serial || millis() - last > 500) {    // port closed, or host not reading: drop it
+            dbg_pos = dbg_len = 0;
+        } else if (room > 0) {
+            uint8_t n = (uint8_t)min((int)(dbg_len - dbg_pos), room);
+            Serial.write((const uint8_t *)dbg + dbg_pos, n);
+            dbg_pos += n;
+        }
+        return;
+    }
+    if (!Serial || millis() - last < 3000) return;
     last = millis();
+    dbg_len = dbg_pos = 0;
 #ifdef DC_INSECURE
-    Serial.print(F("INSECURE-BASELINE "));
+    dbg_str(F("INSECURE-BASELINE "));
 #endif
-    Serial.print(F("selftest=")); Serial.print(kat_ok ? F("PASS") : F("FAIL"));
-    Serial.print(F(" state="));   Serial.print(dev.state);
-    Serial.print(F(" boot="));    Serial.print(dev_boot_count(&dev));
-    Serial.print(F(" used="));    Serial.print(dev_used(&dev));
-    Serial.print(F(" req="));     Serial.print(n_requests);
-    Serial.print(F(" auth="));    Serial.print(n_auth);
-    Serial.print(F(" ok="));      Serial.print(n_consumed);
-    Serial.print(F(" err="));     Serial.print(n_rejected);
-    Serial.print(F(" | frames="));Serial.print(fp.stats.frames_ok);
-    Serial.print(F(" crc="));     Serial.print(fp.stats.err_crc);
-    Serial.print(F(" len="));     Serial.print(fp.stats.err_len);
-    Serial.print(F(" timeout=")); Serial.print(fp.stats.err_timeout);
-    Serial.print(F(" junk="));    Serial.println(fp.stats.bytes_dropped);
+    dbg_str(F("selftest=")); dbg_str(kat_ok ? F("PASS") : F("FAIL"));
+    dbg_num(F(" state="), dev.state);
+    dbg_num(F(" boot="), dev_boot_count(&dev));
+    dbg_num(F(" used="), dev_used(&dev));
+    dbg_num(F(" req="), n_requests);
+    dbg_num(F(" auth="), n_auth);
+    dbg_num(F(" ok="), n_consumed);
+    dbg_num(F(" err="), n_rejected);
+    dbg_num(F(" | frames="), fp.stats.frames_ok);
+    dbg_num(F(" crc="), fp.stats.err_crc);
+    dbg_num(F(" len="), fp.stats.err_len);
+    dbg_num(F(" timeout="), fp.stats.err_timeout);
+    dbg_num(F(" junk="), fp.stats.bytes_dropped);
+    dbg_str(F("\r\n"));
 }
 
 void setup()
