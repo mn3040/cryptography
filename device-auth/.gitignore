@@ -7,3 +7,7 @@ ledger.json
 attack_results.md
 fuzz_results.md
 stress_results.md
+firmware-rp2040/build/
+fuzz_flash_results.md
+stress_flash_results.md
+attack_flash_results.md

@@ -24,7 +24,7 @@ evidence exists under the name given, and every mitigation is in the code where 
 | Trust boundary | Crossing it |
 |---|---|
 | **TB1: printer ↔ cartridge UART** | The attacker can sniff, inject, replay, delay and drop any byte, and can put an emulator or an interposer in place of the cartridge |
-| **TB2: cartridge USB / bootloader / ISP** | The attacker can read and write all of EEPROM and reflash the firmware. The cartridge is in their hands |
+| **TB2: cartridge USB / bootloader / ISP** | The attacker can read and write all of EEPROM and reflash the firmware. The cartridge is in their hands. On the RP2040 port the same holds for flash: BOOTSEL (the ROM bootloader) lets picotool read and write the whole chip |
 | TB3: provisioning | Assumed trusted (a factory step). PROVISION carries K_cart in clear |
 
 **In scope:** a cloner or refiller who owns genuine cartridges and a printer, has unlimited time,

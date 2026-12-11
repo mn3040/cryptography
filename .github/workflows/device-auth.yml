@@ -1,6 +1,7 @@
 # device-auth CI: every test level that needs no hardware, on every push and pull request
-# that touches device-auth/. Hardware runs (UART link, avrdude attacks on the board) stay
-# local: see device-auth/README.md.
+# that touches device-auth/, for both cartridges (ATmega32u4 EEPROM build, RP2040 flash
+# build). Hardware runs (UART link, avrdude / picotool attacks on the board) stay local:
+# see device-auth/README.md.
 name: device-auth
 
 on:
@@ -19,7 +20,7 @@ defaults:
 
 jobs:
   tests:
-    name: Unity (ASan/UBSan + simavr), firmware builds, pytest, attacks, fuzzer, stress
+    name: Unity (ASan/UBSan, simavr, flash power cuts), AVR builds, pytest, attacks, fuzzer, stress
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -38,13 +39,47 @@ jobs:
         env:
           FUZZ_OUT: fuzz_results.md
           STRESS_OUT: stress_results.md
+          FUZZ_FLASH_OUT: fuzz_flash_results.md
+          STRESS_FLASH_OUT: stress_flash_results.md
       - name: Attack, fuzz and stress results
         if: always()
         run: |
-          python3 host/attacks.py --out attack_results.md || true
-          for f in attack_results.md fuzz_results.md stress_results.md; do
+          python3 host/attacks.py -q --out attack_results.md || true
+          python3 host/attacks.py -q --storage flash --out attack_flash_results.md || true
+          for f in attack_results.md fuzz_results.md stress_results.md \
+                   attack_flash_results.md fuzz_flash_results.md stress_flash_results.md; do
             [ -f "$f" ] && { cat "$f"; echo; } >> "$GITHUB_STEP_SUMMARY"
           done
+
+  rp2040:
+    name: RP2040 firmware build (Pico SDK), design + baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: raspberrypi/pico-sdk
+          ref: "2.1.1"
+          path: pico-sdk
+      - name: TinyUSB (the only SDK submodule the USB debug line needs)
+        working-directory: pico-sdk
+        run: git submodule update --init --depth 1 lib/tinyusb
+      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi
+      - name: Build (the SDK fetches and builds picotool for the UF2 step)
+        env:
+          PICO_SDK_PATH: ${{ github.workspace }}/pico-sdk
+        run: |
+          cmake -S firmware-rp2040 -B firmware-rp2040/build
+          cmake --build firmware-rp2040/build -j4
+          arm-none-eabi-size firmware-rp2040/build/cartridge.elf firmware-rp2040/build/cartridge_insecure.elf | tee size.txt
+          { echo '### RP2040 images'; echo '```'; cat size.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rp2040-uf2
+          path: |
+            device-auth/firmware-rp2040/build/cartridge.uf2
+            device-auth/firmware-rp2040/build/cartridge_insecure.uf2
 
   mutation:
     name: Mutation testing (every planted bug must be caught, by the unit tests and the fuzzer)

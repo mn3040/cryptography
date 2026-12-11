@@ -30,7 +30,8 @@ shows what each defence is for: four attacks break it, and the real design stops
 [Quick start](#quick-start) · [Testing](#testing) · [Design](#design) ·
 [Attacks](#attacks-insecure-baseline-vs-this-design-m5) ·
 [Fuzzing and stress](#fuzzing-and-stress-testing-m6) ·
-[Logic analyzer](#logic-analyzer-captures-m7) · [Known limits](#known-limits) ·
+[Logic analyzer](#logic-analyzer-captures-m7) · [RP2040 port](#rp2040-port-m8) ·
+[Known limits](#known-limits) ·
 [Layout](#repository-layout) · [Milestones](#milestones)
 
 ## Hardware and wiring
@@ -99,9 +100,11 @@ refuses a cartridge whose counter went backwards; `--baseline` talks to the inse
 | Attack suite | the attack matrix below, on the simulated cartridge | `python host/attacks.py` |
 | Frame fuzzer | 2,000 corrupted messages through the C parser and core under ASan/UBSan, every reply checked against a reference model | `python host/fuzz.py --sanitize` |
 | Stress | 1,000 print jobs to empty, reset and EEPROM audit every 100 | `python host/stress.py` |
-| Mutation testing | 38 planted bugs (skipped nonce burn, unchecked MAC, buffer overrun, ...) must each fail a test or the fuzzer | `python scripts/mutation_test.py` |
+| Unity, flash backend | the RP2040 port's storage (`nv_flash.c`) and the device on it, ASan/UBSan, power cuts at every programmed byte and inside every sector erase | `pio test -e native_flash` |
+| RP2040 build | the Pico SDK images (design and baseline) link with the storage region fenced off | `cmake --build firmware-rp2040/build` |
+| Mutation testing | 50 planted bugs (skipped nonce burn, unchecked MAC, buffer overrun, a flash log that bricks after 3 power cuts, ...) must each fail a test or the fuzzer | `python scripts/mutation_test.py` |
 | Capture decoder | the H5 logic-analyzer decoder on synthetic captures of the simulated cartridge (part of pytest) | `python host/capture.py --target sim --wave sim.csv` |
-| Hardware | the same commands against the board | `printer.py`, `attacks.py`, `fuzz.py`, `stress.py` with `--target board` |
+| Hardware | the same commands against the board | `printer.py`, `attacks.py`, `fuzz.py`, `stress.py` with `--target board` (or `--target pico`) |
 | Logic analyzer | the bytes on the real wires, decoded from the raw signal and checked against the spec | `capture.py --uart …`, then `la_decode.py` |
 
 ## Design
@@ -371,6 +374,96 @@ Channel 0 is printer → cartridge, channel 1 cartridge → printer (other names
 `--c2p`; swapped probes are detected and corrected). `la_decode.py` also takes a table of bytes
 already decoded by the analyzer, without the bit-rate measurement.
 
+## RP2040 port (M8)
+
+The same cartridge on a Raspberry Pi Pico (RP2040), built with the official
+[Pico SDK](https://github.com/raspberrypi/pico-sdk) (2.1.1) rather than PlatformIO: the next
+step needs a custom bootloader and linker scripts, which the SDK handles directly. The C core
+(`firmware/lib/devcore`) is shared unchanged except for one compile-time switch,
+`-DDC_NV_FLASH`, which keeps the identity and the counter in flash instead of EEPROM. The
+protocol, the baud rate and the debug line are the same, so the same host scripts drive both
+boards.
+
+**Status:** the flash storage backend is written and power-cut tested in CI, both images build
+in CI, and the host scripts have a `--target pico` path rehearsed against a simulated Pico.
+The board runs (H1–H4 on the Pico) are next.
+
+### Wiring
+
+```
+USB-to-UART adapter (3.3 V)          Raspberry Pi Pico
+    TX  ───────────────────────────►  GP1  UART0 RX  (pin 2)
+    RX  ◄───────────────────────────  GP0  UART0 TX  (pin 1)
+    GND ────────────────────────────  GND            (pin 3)
+                                      USB: power, firmware upload, debug line, BOOTSEL reset
+```
+
+The RP2040's pins are 3.3 V only (not 5 V tolerant): set the adapter to 3.3 V. The onboard
+LED (GP25) lights while a request is handled, blinks slowly while unprovisioned and fast when
+failed. The NeoPixel ring and buzzer feedback stay on the Circuit Playground build.
+
+### Build, flash, run
+
+```bash
+git clone --branch 2.1.1 https://github.com/raspberrypi/pico-sdk
+git -C pico-sdk submodule update --init lib/tinyusb
+export PICO_SDK_PATH=$PWD/pico-sdk                 # plus: arm-none-eabi-gcc, cmake
+cmake -S firmware-rp2040 -B firmware-rp2040/build
+cmake --build firmware-rp2040/build -j             # cartridge.uf2 + cartridge_insecure.uf2
+# hold BOOTSEL while plugging the Pico in, then copy the image to the RPI-RP2 drive:
+cp firmware-rp2040/build/cartridge.uf2 /media/$USER/RPI-RP2/
+python host/printer.py --port /dev/ttyUSB0 provision CartDev1   # once per board
+python host/printer.py --port /dev/ttyUSB0 loop 100
+
+# The board-level tests, unchanged except for the target (--usb is the Pico's own USB port):
+python host/attacks.py --target pico --profile secure --uart /dev/ttyUSB0 --usb /dev/ttyACM0
+python host/fuzz.py    --target pico --uart /dev/ttyUSB0 --usb /dev/ttyACM0 --out fuzz_pico.md
+python host/stress.py  --target pico --uart /dev/ttyUSB0 --usb /dev/ttyACM0 --out stress_pico.md
+```
+
+`attacks.py` and `stress.py` read and write the cartridge's flash the way an attacker
+holding it can: a 1200-baud touch on the Pico's USB port reboots it into BOOTSEL (the
+RP2040's ROM bootloader), then `picotool save` / `picotool load` move the 36 KB storage
+region, and `picotool reboot` starts the firmware again. picotool comes from the PATH, from
+the build directory (the SDK builds one when none is installed) or from `--picotool`. On Linux,
+picotool needs the udev rules from its repository to run without root.
+
+### Flash storage: what changed from EEPROM
+
+NOR flash cannot rewrite a byte: programming only turns 1 bits into 0, and only an erase of a
+whole 4 KB sector turns them back. The EEPROM ring (rewrite slot `seq % 8`) therefore cannot
+move over as it is. `firmware/lib/devcore/nv_flash.c` keeps the same API and guarantees:
+
+```
+flash 0x000000  firmware image (the linker script ends FLASH here, so the image cannot grow into storage)
+      0x1F0000  identity sector   "CPv1" | cart_id(8) | key(32) | crc16
+      0x1F1000  counter log       8 sectors x 16 pages; one record per page:
+                                  seq | used | boot | HMAC(K_store, "CART-NVF-v1"|page|seq|used|boot)[:16]
+      0x1F9000  reserved (28 KB)  for the hardware-counter work
+```
+
+* **Append to fresh pages.** A commit programs the first page after the newest record that
+  reads all 0xFF; no byte is ever programmed twice between erases (the test fake fails any
+  test that tries). A page torn by a power cut is skipped, never reused.
+* **Erase ahead, never behind.** A sector is erased only when the log enters it, every time
+  (so an erase cut short is redone), and never the sector holding the newest record.
+* **Same rules as before:** newest record whose MAC verifies wins; nothing verifies → fail
+  closed; boot durably bumps the boot count before the first nonce; provisioning writes the
+  counter first and the identity last.
+* **Wear:** each sector is erased once per 128 commits: ~12.8 million commits at 100,000 erase
+  cycles, against ~800,000 for the EEPROM ring.
+* **Firmware updates keep the counter:** UF2 and picotool only rewrite the sectors an image
+  covers.
+
+Tested in CI with no board (`pio test -e native_flash`, `host/tests/test_flash_store.py`):
+power cut at every programmed byte and in the middle of every sector erase (left untouched or
+half erased), at commits inside a sector, entering a new sector and wrapping to page 0;
+thousands of random cuts over several laps of the log; and the attack suite, fuzzer and
+stress test on the core built with `-DDC_NV_FLASH`, all with the same results as the EEPROM
+build. The random power-cut test found one real bug before any hardware was involved: the
+first version gave up after three non-blank pages, so three power cuts in a row left the
+cartridge failing every commit for good ([TEST_REPORT.md](TEST_REPORT.md), defect 6).
+
 ## Known limits
 
 These are limits of a general-purpose MCU, not bugs; production hardware closes them with a
@@ -381,6 +474,8 @@ secure element.
   or corrupt the newest records so an older one is used. The printer's ledger catches it, but
   only on a printer that has seen the cartridge before. Blocking it needs a counter the
   attacker cannot rewind (secure-element counter, OTP fuses): part of the planned RP2040 work.
+  The flash port alone does not change this: BOOTSEL and picotool read and write all of the
+  Pico's flash, just as the Caterina bootloader does EEPROM.
 * **Rollback also repeats nonces.** It rolls back the boot count, so the cartridge hands out
   the same Nk values again (visible with `attacks.py -v`) and a CONSUME recorded after the
   snapshot verifies a second time. That only spends ink, so it gains a refiller nothing, but it
@@ -398,10 +493,13 @@ secure element.
 ```
 firmware/
   lib/devcore/     portable C core: sha256, hmac, crc16, frame (parser), cart (protocol),
-                   nv (EEPROM), device (boot, provisioning); runs on the host, in simavr, on the chip
+                   nv (EEPROM) / nv_flash (flash, -DDC_NV_FLASH), device (boot, provisioning);
+                   runs on the host, in simavr, on the ATmega32u4 and on the RP2040
   src/main.cpp     board glue: UART, EEPROM, watchdog, self-test, debug line
   src/feedback.*   NeoPixel ring and buzzer
-  test/            Unity tests (host and simavr)
+  test/            Unity tests (host and simavr; fake_flash.h + *flash tests: native_flash)
+firmware-rp2040/   Pico SDK project: src/main.c (UART0, watchdog, USB debug line),
+                   src/flash_store.c (flash ops), CMakeLists.txt (flash map, linker script)
 host/
   cartproto.py     printer side of the protocol, written independently of the C code
   devproto.py      framing;  link.py: request/response over pyserial
@@ -409,7 +507,8 @@ host/
   attacks.py       M5 attack suite (simulated or on the board)
   fuzz.py          M6 frame fuzzer;  stress.py: M6 1,000-job stress test
   capture.py       M7 capture scenarios;  la_decode.py: logic-analyzer decoder and checker
-  coresim.py       the C core via ctypes, on a power-cuttable fake EEPROM; CFirmware = main.cpp's receive loop
+  coresim.py       the C core via ctypes, on a power-cuttable fake EEPROM or flash; CFirmware = main.cpp's receive loop
+  nvimage.py       EEPROM and flash images: audit the newest record, hex-edit the counter
   tests/           pytest suite
 scripts/           test_all.sh, mutation_test.py
 docs/              PROTOCOL.md, THREAT_MODEL.md (STRIDE), TEST_PLAN.md
@@ -427,6 +526,7 @@ TEST_REPORT.md     results of every test level, simulation and board
 | M5 | Insecure baseline + replay/clone/tamper/rollback attack suite | ✅ verified on the board, pinned in CI |
 | M6 | CI, frame fuzzer (2,000 messages) and 1,000-job stress test, in simulation and on the board; [TEST_REPORT.md](TEST_REPORT.md) | ✅ verified on the board |
 | M7 | [Protocol spec](docs/PROTOCOL.md), [STRIDE threat model](docs/THREAT_MODEL.md) and [test plan](docs/TEST_PLAN.md) reviewed against the code; [logic-analyzer captures](#logic-analyzer-captures-m7) of every message type, decoded and checked against the spec | ✅ verified on the board |
+| M8 | [RP2040 port](#rp2040-port-m8): Pico SDK board code, power-loss-safe flash storage backend, `--target pico` in the host tools | 🔶 flash backend power-cut tested and both images built in CI; board runs next |
 
 ## Learning log
 

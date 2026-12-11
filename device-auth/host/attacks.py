@@ -4,17 +4,21 @@ deliberately insecure BASELINE and against the real design, on the simulated C c
 the board.
 
     python host/attacks.py                                   # simulated, both builds
+    python host/attacks.py --storage flash                   # ... with the RP2040's flash backend
     python host/attacks.py --target board --uart COM9 --usb COM7 --profile baseline
     python host/attacks.py --target board --uart COM9 --usb COM7 --profile secure
+    python host/attacks.py --target pico --uart COM9 --usb COM11 --profile secure
 
-On the board, flash the matching image first (pio run -e device_insecure / device -t upload).
-EEPROM is read and written through the Caterina bootloader with avrdude, which is exactly
-what an attacker holding the cartridge can do. Each attack starts from a freshly erased and
-provisioned cartridge, so THE BOARD'S EEPROM IS WIPED (re-provision it afterwards).
+On the board, flash the matching image first (pio run -e device_insecure / device -t upload;
+on the Pico, cartridge_insecure.uf2 / cartridge.uf2). The cartridge's storage is read and
+written the way an attacker holding it can: the ATmega32u4's EEPROM through the Caterina
+bootloader with avrdude, the Pico's flash in BOOTSEL mode with picotool. Each attack starts
+from a freshly erased and provisioned cartridge, so THE CARTRIDGE'S STORAGE IS WIPED
+(re-provision it afterwards).
 
 The attacker model (README "Threat model"): the attacker has the cartridge in hand (can read
-and write its EEPROM through the bootloader), can record and inject anything on the UART,
-and can build an emulator. They do not have the printer's master secret.
+and write its EEPROM or flash through the bootloader), can record and inject anything on the
+UART, and can build an emulator. They do not have the printer's master secret.
 
 What each attack tries, and the flaw it needs in the baseline (cart.h, DC_INSECURE):
   replay    record one genuine print job, replay it from an emulator     needs flaw 1 (no Np)
@@ -36,6 +40,7 @@ from dataclasses import dataclass
 
 import cartproto as cp
 import coresim
+import nvimage
 
 BASELINE, SECURE = "baseline", "secure"
 BROKEN, BLOCKED, DETECTED = "BROKEN", "BLOCKED", "DETECTED"
@@ -84,13 +89,17 @@ class Result:
 # ---- targets: where the cartridge runs ------------------------------------------------
 
 class SimTarget:
-    """The C core (device.c + nv.c + cart.c) on the PC, with a 1 KB fake EEPROM."""
+    """The C core (device.c + nv.c + cart.c) on the PC, with a 1 KB fake EEPROM; or, with
+    storage="flash", built like the RP2040 image (nv_flash.c) on a 36 KB fake flash."""
 
     name = "sim"
 
-    def __init__(self, profile: str):
+    def __init__(self, profile: str, storage: str = "eeprom"):
         self.profile = profile
-        self.lib = coresim.load_core(insecure=(profile == BASELINE))
+        self.layout = nvimage.LAYOUTS[storage]
+        if storage == "flash":
+            self.name = "sim, flash"
+        self.lib = coresim.load_core(insecure=(profile == BASELINE), flash=(storage == "flash"))
         self.dev = coresim.CDevice(self.lib)
 
     def xfer(self, t: int, payload: bytes):
@@ -99,20 +108,23 @@ class SimTarget:
         return r
 
     def fresh(self, cart_id: bytes, key: bytes) -> None:
-        log(f"    erase EEPROM, provision {cart_id.decode()} "
+        log(f"    erase {self.layout.what}, provision {cart_id.decode()} "
             f"({'global' if self.profile == BASELINE else 'diversified'} key)")
         self.dev = coresim.CDevice(self.lib)
         cp.Printer(self.xfer).provision(cart_id, key)
         self.dev.boot()                                   # firmware resets after PROVISIONED
 
-    def read_eeprom(self) -> bytes:
-        log("    read EEPROM (1 KB)")
+    def read_storage(self) -> bytes:
+        log(f"    read {self.layout.what} ({self.layout.size // 1024} KB)")
         return bytes(self.dev.ee.mem)
 
-    def write_eeprom(self, image: bytes) -> None:
-        log("    write EEPROM (1 KB), cartridge reboots")
+    def write_storage(self, image: bytes) -> None:
+        log(f"    write {self.layout.what} ({self.layout.size // 1024} KB), cartridge reboots")
         self.dev.ee.mem[:] = image
         self.dev.boot()                                   # the board restarts after avrdude
+
+    def reboot(self) -> None:
+        self.dev.boot()
 
 
 class BoardTarget:
@@ -120,6 +132,7 @@ class BoardTarget:
     bootloader on the board's own USB port (avrdude, AVR109 protocol)."""
 
     name = "board"
+    layout = nvimage.EEPROM
 
     def __init__(self, profile: str, uart: str, usb: str, avrdude: str | None = None):
         from link import open_serial
@@ -133,12 +146,14 @@ class BoardTarget:
         trace("board", t, payload, r)
         return r
 
+    IMAGES = ("device_insecure", "device")          # what to flash for (baseline, secure)
+
     def fresh(self, cart_id: bytes, key: bytes) -> None:
-        log(f"    erase EEPROM, provision {cart_id.decode()} "
+        log(f"    erase {self.layout.what}, provision {cart_id.decode()} "
             f"({'global' if self.profile == BASELINE else 'diversified'} key)")
-        self.write_eeprom(b"\xff" * coresim.EE_SIZE)      # erase: the board boots unprovisioned
+        self.write_storage(self.layout.blank())           # erase: the board boots unprovisioned
         cp.Printer(self.xfer).provision(cart_id, key)
-        log("    provisioned; waiting for the board to reset (green spiral)")
+        log("    provisioned; waiting for the board to reset")
         time.sleep(3.0)                                   # goodbye animation, reset, boot
         version, _ = cp.Printer(self.xfer).ping()
         log(f"    PING: firmware reports version {version} "
@@ -147,7 +162,10 @@ class BoardTarget:
         if version != want:
             raise SystemExit(f"the board runs the {'baseline' if version == 0 else 'secure'} "
                              f"image, but --profile is {self.profile}: flash "
-                             f"{'device_insecure' if self.profile == BASELINE else 'device'} first")
+                             f"{self.IMAGES[self.profile != BASELINE]} first")
+
+    def reboot(self) -> None:
+        """Reading storage already reset the board (the bootloader exits into the app)."""
 
     def _avrdude(self, op: str, path: pathlib.Path) -> None:
         log(f"    reset board into bootloader via {self.usb} ...")
@@ -162,19 +180,127 @@ class BoardTarget:
         log(f"    avrdude done ({time.monotonic() - t0:.1f} s); board restarting (comet)")
         time.sleep(2.5)            # avrdude leaves the bootloader; the app boots (~0.6 s HMAC)
 
-    def read_eeprom(self) -> bytes:
+    def read_storage(self) -> bytes:
         log("    read EEPROM (1 KB) through the bootloader")
         with tempfile.TemporaryDirectory() as d:
             f = pathlib.Path(d) / "ee.bin"
             self._avrdude("r", f)
             return f.read_bytes().ljust(coresim.EE_SIZE, b"\xff")
 
-    def write_eeprom(self, image: bytes) -> None:
+    def write_storage(self, image: bytes) -> None:
         log("    write EEPROM (1 KB) through the bootloader")
         with tempfile.TemporaryDirectory() as d:
             f = pathlib.Path(d) / "ee.bin"
             f.write_bytes(image)
             self._avrdude("w", f)
+
+
+# Where the RP2040 cartridge keeps its state: the top 64 KB of the Pico's 2 MB flash, of which
+# nv_flash.c uses the first 36 KB. Must match CART_STORE_OFFSET in firmware-rp2040/CMakeLists.txt.
+PICO_XIP_BASE = 0x10000000
+PICO_STORE_OFFSET = 0x1F0000
+
+
+class PicoTarget(BoardTarget):
+    """The RP2040 cartridge (firmware-rp2040/): protocol over the same USB-to-UART adapter
+    (Pico GP0/GP1), flash read and written in BOOTSEL mode with picotool. BOOTSEL is the
+    RP2040's ROM bootloader: like the Caterina bootloader, anyone holding the board can enter
+    it (button, or a 1200-baud touch on the USB port) and read or write all of flash."""
+
+    name = "pico"
+    layout = nvimage.FLASH
+    IMAGES = ("cartridge_insecure.uf2", "cartridge.uf2")
+
+    def __init__(self, profile: str, uart: str, usb: str | None = None,
+                 picotool: str | None = None):
+        from link import open_serial
+        self.profile = profile
+        self.usb = usb
+        self.link = open_serial(uart)
+        self.picotool = find_picotool(picotool)
+
+    def _run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+        r = subprocess.run([self.picotool, *args], capture_output=True, text=True)
+        if check and r.returncode != 0:
+            raise RuntimeError(f"picotool {' '.join(args)} failed:\n{r.stdout}{r.stderr}")
+        return r
+
+    def _enter_bootsel(self, timeout: float = 10.0) -> None:
+        if self.usb:
+            log(f"    reset Pico into BOOTSEL via a 1200-baud touch on {self.usb} ...")
+            touch_1200(self.usb)
+        else:
+            log("    reset Pico into BOOTSEL via picotool (USB reset interface) ...")
+            self._run("reboot", "-f", "-u", check=False)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            time.sleep(0.3)
+            if self._run("info", check=False).returncode == 0:
+                return
+        raise RuntimeError("the Pico did not appear in BOOTSEL mode (is picotool allowed to "
+                           "use the device? on Linux see the udev rules in the README)")
+
+    def _leave_bootsel(self) -> None:
+        self._run("reboot")
+        log("    picotool reboot: cartridge restarting")
+        time.sleep(2.0)            # USB enumeration; boot itself takes a few ms
+
+    def _range(self) -> tuple[str, str]:
+        a = PICO_XIP_BASE + PICO_STORE_OFFSET
+        return hex(a), hex(a + self.layout.size)
+
+    def read_storage(self) -> bytes:
+        log(f"    read flash ({self.layout.size // 1024} KB at {self._range()[0]}) in BOOTSEL")
+        with tempfile.TemporaryDirectory() as d:
+            f = pathlib.Path(d) / "store.bin"
+            self._enter_bootsel()
+            t0 = time.monotonic()
+            self._run("save", "-r", *self._range(), str(f))
+            log(f"    picotool save done ({time.monotonic() - t0:.1f} s)")
+            self._leave_bootsel()
+            return f.read_bytes()[:self.layout.size].ljust(self.layout.size, b"\xff")
+
+    def write_storage(self, image: bytes) -> None:
+        if len(image) != self.layout.size:
+            raise ValueError(f"flash image must be {self.layout.size} bytes")
+        log(f"    write flash ({self.layout.size // 1024} KB at {self._range()[0]}) in BOOTSEL")
+        with tempfile.TemporaryDirectory() as d:
+            f = pathlib.Path(d) / "store.bin"
+            f.write_bytes(image)
+            self._enter_bootsel()
+            t0 = time.monotonic()
+            self._run("load", "-v", str(f), "-t", "bin", "-o", self._range()[0])
+            log(f"    picotool load + verify done ({time.monotonic() - t0:.1f} s)")
+            self._leave_bootsel()
+
+
+def touch_1200(port: str) -> None:
+    """Open the app's USB serial port at 1200 baud: the Pico SDK's USB stdio reboots into
+    BOOTSEL when the host sets that rate (PICO_STDIO_USB_RESET_MAGIC_BAUD_RATE)."""
+    import serial
+    try:
+        s = serial.Serial(port, 1200)
+        s.dtr = False
+        s.close()
+    except (OSError, serial.SerialException):
+        pass                       # the port can vanish under us: that is the reset working
+
+
+def find_picotool(explicit: str | None) -> str:
+    """picotool from --picotool, the PATH, or the firmware-rp2040 build (the Pico SDK builds
+    it there when none is installed)."""
+    import shutil
+    if explicit:
+        return explicit
+    found = shutil.which("picotool")
+    if found:
+        return found
+    root = pathlib.Path(__file__).resolve().parents[1] / "firmware-rp2040" / "build"
+    for c in sorted(root.glob("**/picotool/picotool*")):
+        if c.is_file() and c.suffix in ("", ".exe"):
+            return str(c)
+    raise SystemExit("picotool not found: install it (https://github.com/raspberrypi/picotool) "
+                     "or pass --picotool")
 
 
 def find_avrdude(explicit: str | None) -> tuple[str, str]:
@@ -235,14 +361,9 @@ def setup(target, used: int = 0) -> cp.Printer:
     return p
 
 
-def set_used_everywhere(image: bytes, used: int) -> bytes:
-    """Edit the counter the way a refiller with a hex editor would: put `used` into every ring
-    record and leave everything else (including the 16-byte tags) alone. No key needed."""
-    img = bytearray(image)
-    for slot in range(cp.NV_SLOTS):
-        a = cp.NV_RING_ADDR + slot * cp.NV_SLOT_SIZE
-        img[a + 4:a + 8] = struct.pack(">I", used)
-    return bytes(img)
+def set_used_everywhere(image: bytes, used: int, layout=nvimage.EEPROM) -> bytes:
+    """Edit the counter the way a refiller with a hex editor would (nvimage)."""
+    return layout.set_used_everywhere(image, used)
 
 
 class Emulator:
@@ -311,12 +432,12 @@ def attack_replay(target) -> list[Result]:
 
 
 def attack_clone(target) -> list[Result]:
-    """Read the key out of one cartridge's EEPROM (the bootloader allows it), then build
+    """Read the key out of one cartridge's storage (the bootloader allows it), then build
     cartridges with it: first a brand-new cart_id (a full cartridge), then a copy of the
     victim's own cart_id with a fresh counter."""
     p = setup(target, used=300)
-    log("    attacker dumps the victim cartridge's EEPROM")
-    image = target.read_eeprom()
+    log(f"    attacker dumps the victim cartridge's {target.layout.what}")
+    image = target.read_storage()
     stolen_id, stolen_key = image[ID_ADDR_CART], image[ID_ADDR_KEY]
     log(f"    stolen: cart_id {stolen_id.decode(errors='replace')}, key {stolen_key[:4].hex()}...")
 
@@ -344,28 +465,35 @@ def attack_clone(target) -> list[Result]:
 
 
 def attack_tamper(target) -> list[Result]:
-    """Dump EEPROM, set `used` to 0 in every counter record with a hex editor, write it back.
+    """Dump the storage, set `used` to 0 in every counter record with a hex editor, write it
+    back.
 
-    The cartridge is used over 10 print jobs first, so the 8-slot ring has wrapped and no
-    record from provisioning (a genuine used=0) is left: then the only thing standing between
-    the edit and a refill is the record MAC. (With that record still present, the cartridge
-    falls back to it: that is a rollback, see attack_rollback.) The printer here keeps no
-    ledger, so the result is the cartridge's own defence."""
+    The cartridge is used first until its storage has wrapped (EEPROM: 10 jobs round the
+    8-slot ring; flash: 130 jobs round the 128-page log, which erases the first sector again),
+    so no record from provisioning (a genuine used=0) is left: then the only thing standing
+    between the edit and a refill is the record MAC. (With that record still present, the
+    cartridge falls back to it: that is a rollback, see attack_rollback.) The printer here
+    keeps no ledger, so the result is the cartridge's own defence."""
     p = setup(target)
-    log("    use the cartridge: 10 print jobs x 64 units (used=640, counter ring wraps)")
-    for _ in range(10):
-        p.print_job(64)                                    # used = 640, ring wrapped
+    jobs = 10 if target.layout is nvimage.EEPROM else 130
+    units = 640 // jobs
+    total = jobs * units
+    log(f"    use the cartridge: {jobs} print jobs x {units} units (used={total}, "
+        f"the {target.layout.what} counter wraps)")
+    for _ in range(jobs):
+        p.print_job(units)
     p.ledger = None
     log("    printer ledger OFF: this tests the cartridge's own defence")
-    original = target.read_eeprom()
-    log("    hex-edit: used=0 in all 8 counter records (tags left as they are)")
-    target.write_eeprom(set_used_everywhere(original, 0))
+    original = target.read_storage()
+    n_rec = len(target.layout.records(original, b""))
+    log(f"    hex-edit: used=0 in all {n_rec} counter records (tags left as they are)")
+    target.write_storage(target.layout.set_used_everywhere(original, 0))
     try:
         log("    printer authenticates the edited cartridge")
         s = p.authenticate()
         log(f"    cartridge answered: GENUINE, used={s.used}")
-        outcome = (BROKEN, f"cartridge refilled from used=640 to used={s.used}") if s.used < 640 \
-            else (BLOCKED, f"edit ignored, used={s.used}")
+        outcome = (BROKEN, f"cartridge refilled from used={total} to used={s.used}") \
+            if s.used < total else (BLOCKED, f"edit ignored, used={s.used}")
     except cp.CartError as e:
         log(f"    cartridge answered: {e}")
         outcome = (BLOCKED, f"no counter record verifies: device refuses to work ({e}); "
@@ -373,13 +501,13 @@ def attack_tamper(target) -> list[Result]:
     except cp.RollbackDetected as e:
         outcome = (DETECTED, f"printer ledger: {e}")
     finally:
-        log("    restore the original EEPROM image")
-        target.write_eeprom(original)
+        log(f"    restore the original {target.layout.what} image")
+        target.write_storage(original)
     return [Result("tamper", target.profile, *outcome)]
 
 
 def attack_rollback(target) -> list[Result]:
-    """Image the EEPROM while the cartridge is fuller, use it, then write the old genuine
+    """Image the storage while the cartridge is fuller, use it, then write the old genuine
     image back. Every record in it has a valid MAC: only a memory of the past can catch it.
     Run twice on the secure build: with the printer's ledger, and without it."""
     out = []
@@ -387,13 +515,13 @@ def attack_rollback(target) -> list[Result]:
         setup(target)
         p = printer(target, ledger=with_ledger)
         log(f"    printer ledger {'ON' if p.ledger is not None else 'OFF'}")
-        log("    print 200 units, then image the EEPROM (snapshot at used=200)")
+        log(f"    print 200 units, then image the {target.layout.what} (snapshot at used=200)")
         p.print_job(200)
-        snapshot = target.read_eeprom()                    # used = 200
+        snapshot = target.read_storage()                   # used = 200
         log("    print 700 more units (used=900, nearly empty)")
         p.print_job(700)                                   # used = 900, nearly empty
         log("    write the old snapshot back")
-        target.write_eeprom(snapshot)
+        target.write_storage(snapshot)
         log("    printer authenticates the rolled-back cartridge")
         label = "rollback" if with_ledger or target.profile == BASELINE else "rollback (no ledger)"
         try:
@@ -429,13 +557,39 @@ def table(results: list[Result]) -> str:
     return "\n".join(rows)
 
 
+def make_target(a, profile: str):
+    """The target named on the command line (shared by attacks.py and stress.py)."""
+    if a.target == "sim":
+        return SimTarget(profile, a.storage)
+    if a.target == "board":
+        return BoardTarget(profile, a.uart, a.usb, a.avrdude)
+    return PicoTarget(profile, a.uart, a.usb, a.picotool)
+
+
+def add_target_args(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--target", choices=["sim", "board", "pico"], default="sim",
+                    help="sim: the C core on this PC; board: ATmega32u4; pico: RP2040")
+    ap.add_argument("--storage", choices=list(nvimage.LAYOUTS), default="eeprom",
+                    help="sim: storage backend to build the core with (flash = the RP2040's)")
+    ap.add_argument("--uart", help="board/pico: the USB-to-UART adapter's port (protocol)")
+    ap.add_argument("--usb", help="board: the board's own USB port (bootloader, EEPROM). "
+                    "pico (optional): its USB port, for a 1200-baud reset into BOOTSEL; "
+                    "without it picotool resets the Pico itself")
+    ap.add_argument("--avrdude", help="board: path to avrdude (default: PlatformIO's)")
+    ap.add_argument("--picotool", help="pico: path to picotool (default: PATH or the build)")
+
+
+def check_target_args(ap: argparse.ArgumentParser, a) -> None:
+    if a.target == "board" and not (a.uart and a.usb):
+        ap.error("--target board needs --uart and --usb")
+    if a.target == "pico" and not a.uart:
+        ap.error("--target pico needs --uart")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--target", choices=["sim", "board"], default="sim")
+    add_target_args(ap)
     ap.add_argument("--profile", choices=[BASELINE, SECURE, "both"], default="both")
-    ap.add_argument("--uart", help="board: the USB-to-UART adapter's port (protocol)")
-    ap.add_argument("--usb", help="board: the board's own USB port (bootloader, EEPROM access)")
-    ap.add_argument("--avrdude", help="path to avrdude (default: PlatformIO's)")
     ap.add_argument("--only", nargs="+", choices=list(ATTACKS), default=list(ATTACKS))
     ap.add_argument("--out", help="also write the results table (markdown) to this file")
     ap.add_argument("-v", "--verbose", action="store_true", help="also show every frame on the wire")
@@ -445,17 +599,18 @@ def main() -> int:
     VERBOSE = 0 if a.quiet else 2 if a.verbose else 1
 
     profiles = [BASELINE, SECURE] if a.profile == "both" else [a.profile]
-    if a.target == "board" and (len(profiles) != 1 or not (a.uart and a.usb)):
-        ap.error("--target board needs --uart, --usb and one --profile (flash that image first)")
+    check_target_args(ap, a)
+    if a.target != "sim" and len(profiles) != 1:
+        ap.error(f"--target {a.target} needs one --profile (flash that image first)")
     results = []
     for prof in profiles:
-        t = SimTarget(prof) if a.target == "sim" else BoardTarget(prof, a.uart, a.usb, a.avrdude)
-        results += run(t, a.only)
+        results += run(make_target(a, prof), a.only)
     md = table(results)
     log("\n== results ==")
     print(md)
     if a.out:
-        pathlib.Path(a.out).write_text(f"Target: {a.target}\n\n{md}\n")
+        where = a.target + (f", {a.storage}" if a.target == "sim" else "")
+        pathlib.Path(a.out).write_text(f"Target: {where}\n\n{md}\n")
     # Exit status: 0 only if the baseline fell to everything and the secure build to nothing
     # it claims to stop (the no-ledger rollback is the documented limit, expected BROKEN).
     bad = [r for r in results if (r.profile == BASELINE) != (r.outcome == BROKEN)

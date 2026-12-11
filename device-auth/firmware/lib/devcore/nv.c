@@ -1,5 +1,7 @@
-/* nv.c - EEPROM identity block and power-loss-safe counter ring. See nv.h for the layout. */
+/* nv.c - EEPROM identity block and power-loss-safe counter ring. See nv.h for the layout.
+ * Built unless DC_NV_FLASH selects the flash backend (nv_flash.c). */
 #include "nv.h"
+#ifndef DC_NV_FLASH
 #include "crc16.h"
 #include "util.h"
 
@@ -188,3 +190,5 @@ uint8_t nv_format(nv_store *s, const nv_ops *ops, const hmac_sha256_key *k_store
     }
     return put(s, 1u, used, boot);
 }
+
+#endif /* !DC_NV_FLASH */

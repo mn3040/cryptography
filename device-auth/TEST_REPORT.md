@@ -1,10 +1,11 @@
-# device-auth test report (M6, M7)
+# device-auth test report (M6, M7, M8)
 
 These are the results for the levels in [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md). The
 simulation levels run in CI on every push. The board levels (H1–H5) are run by hand on the
 bench.
 
 **Status: M6 and M7 complete. Every level passes, in simulation and on the board, including the logic-analyzer captures (H5).**
+**M8 (RP2040 port): the simulation levels pass for the flash build (§9); the Pico board runs (P1–P4) are next.**
 
 | Level | Where | Date | Result |
 |---|---|---|---|
@@ -15,12 +16,16 @@ bench.
 | L5 Attack suite, simulated | Linux | 2026-12-11 | **pass**: §2 |
 | L6 Frame fuzzer, simulated, ASan + UBSan | Linux, gcc 13.3 | 2026-12-11 | **pass**: §3 |
 | L7 Stress, simulated | Linux | 2026-12-11 | **pass**: §4 |
-| L8 Mutation testing (38 mutants) | CI | every push | pass (CI): all caught |
+| L8 Mutation testing (50 mutants, 12 of them in the flash backend) | CI | every push | pass: all caught except one documented equivalent mutant (§9) |
+| L1f Unity, flash backend, ASan + UBSan (22 tests) | CI | 2026-12-11 | **pass**: §9 |
+| L3f RP2040 builds (design + baseline), Pico SDK 2.1.1 | CI | 2026-12-11 | **pass**: 41,004 B flash, 5,604 B RAM (bss) |
+| L4f–L7f pytest, attacks, fuzzer, stress on the flash build | CI | 2026-12-11 | **pass**: §9 |
 | H1 Board smoke test, `loop 100` | Bench | M3/M4 | pass, 0 timeouts |
 | H2 Attack suite, board | Bench | 2026-12-09 | pass: same table as §2 |
 | H3 Frame fuzzer, board | Bench | 2026-12-11 | **pass**: §5 (after fixing defects 1 and 2) |
 | H4 Stress, board | Bench | 2026-12-11 | **pass**: §6 |
 | H5 Logic-analyzer captures | Bench | 2026-12-11 | **pass**: §8 |
+| P1–P4 Pico: smoke test, attacks, fuzzer, stress | Bench | — | not run yet |
 
 Commit under test for the 2026-12-11 simulation runs: `3d441a9` (main), firmware unchanged
 since.
@@ -172,6 +177,8 @@ A print job (CHALLENGE → AUTH → CONSUME → CONSUMED) takes about 415 ms on 
 | 5 | H5, triggered capture | **Decoder: capture starting on the trigger.** Triggered on D0's falling edge, the recording starts inside the first start bit; the decoder lost that byte, slipped on the rest of the PING, and `--expect` then anchored the transcript on the wrong PING | A line that starts low starts a byte at the first sample; `--expect` aligns where the most requests agree and names exchanges missed at the start. Both cases are pytest regressions. Re-decoded: PASS |
 | — | H5 | Predictions in PROTOCOL §4 were low: CONSUMED 190 ms predicted, 251 ms measured (the record's HMAC was left out); PONG < 1 ms predicted, up to 7.2 ms measured (main-loop latency) | PROTOCOL §4 corrected; no defect: the printer's timeout is 500 ms |
 
+| 6 | random power-cut test, flash backend (L1f, before any hardware) | **Flash log bricked by three power cuts in a row.** Each power cut during a commit leaves one torn (non-blank) page. The first `nv_write` looked at most 3 pages ahead for a blank one, so three cuts in a row filled the window and every later commit, including the boot-count bump, failed with ERROR STORAGE for good. Found by `test_random_power_cuts_over_many_laps`: 4 of 3,000 commits landed | Fixed in `nv_flash.c`: the commit walks past any number of non-blank pages (a read each; the next sector erase reclaims them) and bounds only program attempts (3) and erases (2). Regression tests `test_long_run_of_torn_pages_is_skipped` and `test_consecutive_power_cuts_never_brick_the_log`; mutant "commit gives up after 3 non-blank pages" is killed |
+
 _Add any failure from H3, H4 or H5 here with its seed and case number. The same seed replays the
 case on the PC under the sanitizers: `python host/fuzz.py --sanitize --seed <S> -v`._
 
@@ -264,3 +271,27 @@ The full report is [`docs/h5_report.md`](docs/h5_report.md).
 
 Rehearsal on the simulated cartridge (`capture.py --target sim --wave sim.csv`), which runs in
 pytest: PASS, the synthetic waveform decodes to the transcript's exact bytes.
+
+## 9. RP2040 port: the flash build in simulation (M8)
+
+The C core built with `-DDC_NV_FLASH` (`nv_flash.c`), on a fake NOR flash that ANDs programmed
+bytes into a page, erases 4 KB sectors, and loses power after any programmed byte or inside
+any erase (the interrupted erase leaves the sector untouched, or half erased with bits set at
+random). It fails a test outright if a page that is not blank is ever programmed.
+
+| Test | Result |
+|---|---|
+| `pio test -e native_flash` (ASan + UBSan) | **22/22 pass**: 15 storage tests (`test_nvflash`), 7 device tests (`test_device_flash`) |
+| Power cut at every unit of a commit: inside a sector, entering a new sector (erase first), wrapping to page 0; torn and clean | pass: always the old value or the new one, acknowledged = durable, keeps working |
+| 3,000 commits with random cuts over 6 laps of the log | pass (after defect 6) |
+| Power cut at every unit of provisioning, from a blank or a previously used chip | pass: unprovisioned or fully provisioned with used = 0 |
+| pytest on the flash build (`test_flash_store.py`, 17 cases; the attack matrix in `test_attacks.py` now runs on both builds) | pass: image byte for byte equal to the independent Python, power cuts during print jobs and boots, no nonce repeats over 600 random cuts, 400 jobs + 400 reboots with only fresh pages programmed |
+| Attack suite (`attacks.py --storage flash`) | **same table as §2**, except the tamper run uses 130 jobs (used=520) so the log wraps past its provisioning records |
+| Frame fuzzer (`fuzz.py --storage flash --sanitize`, seed 1) | **pass**: 2,000 cases, 0 accepted, 2,000/2,000 PINGs, parser counters equal the model, no sanitizer report |
+| Stress (`stress.py --storage flash`) | **pass**: 1,000 jobs, 10 resets with flash audit, boot 1 → 11, 1,012 distinct nonces, job 1,001 refused |
+| `--target pico` host path against a simulated Pico (picotool emulated) | pass: attack table and stress audits as above; every `picotool save` reads 0x101F0000–0x101F9000 |
+| Mutation testing, 12 flash mutants | 11 killed. The survivor removes the guard against erasing the newest record's sector, which cannot be reached: a commit stops after 2 erases, long before it could go round the 8-sector log. It stays as defence in depth |
+
+Not covered without the board: the RP2040 glue itself (`firmware-rp2040/src`): UART interrupt
+and ring buffer, flash program and erase with interrupts off, the watchdog, the USB debug
+line, and BOOTSEL access with the real picotool. P1–P4 on the bench cover them.

@@ -3,7 +3,9 @@
 
     python host/fuzz.py                                  # simulated cartridge (~10 s)
     python host/fuzz.py --sanitize                       # ... with ASan/UBSan in the C core
+    python host/fuzz.py --storage flash --sanitize       # ... the RP2040 build's flash backend
     python host/fuzz.py --target board --uart COM9 [--usb COM7]     # ~10-15 min
+    python host/fuzz.py --target pico --uart COM9 [--usb COM11]     # the Pico
 
 Each case takes a genuine request (PING, CHALLENGE, or a CONSUME with a valid tag for a live
 session), corrupts it with one of the mutators below, and sends the raw bytes. The same
@@ -281,9 +283,9 @@ class Case:
 class SimTarget:
     """CFirmware: the C frame parser + device core on the PC, with a fake clock."""
 
-    def __init__(self, sanitize: bool):
+    def __init__(self, sanitize: bool, storage: str = "eeprom"):
         import coresim
-        self.lib = coresim.load_core(sanitize=sanitize)
+        self.lib = coresim.load_core(sanitize=sanitize, flash=(storage == "flash"))
         dev = coresim.CDevice(self.lib, c_heap=True)
         cp.Printer(dev.xfer).provision(cp.DEV_CART_ID, cp.diversify(cp.DEV_MASTER, cp.DEV_CART_ID))
         dev.boot()
@@ -489,11 +491,14 @@ def report(cases: list[Case], summary: dict, target_name: str, seed: int, extra:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--target", choices=["sim", "board"], default="sim")
+    ap.add_argument("--target", choices=["sim", "board", "pico"], default="sim",
+                    help="board (ATmega32u4) and pico (RP2040) speak the same protocol")
+    ap.add_argument("--storage", choices=["eeprom", "flash"], default="eeprom",
+                    help="sim: storage backend to build the core with (flash = the RP2040's)")
     ap.add_argument("-n", type=int, default=2000, help="number of corrupted messages")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--sanitize", action="store_true", help="sim: ASan + UBSan in the C core")
-    ap.add_argument("--uart", help="board: the USB-to-UART adapter's port")
+    ap.add_argument("--uart", help="board/pico: the USB-to-UART adapter's port")
     ap.add_argument("--usb", help="board (optional): the board's own USB port, for the debug "
                     "line (boot count and parser counters before and after)")
     ap.add_argument("--deep-every", type=int, default=None,
@@ -507,10 +512,10 @@ def main() -> int:
         if a.sanitize:
             import coresim
             coresim.use_sanitizer_runtime()
-        target, deep = SimTarget(a.sanitize), a.deep_every or 1
+        target, deep = SimTarget(a.sanitize, a.storage), a.deep_every or 1
     else:
         if not a.uart:
-            ap.error("--target board needs --uart")
+            ap.error(f"--target {a.target} needs --uart")
         target, deep = BoardTarget(a.uart, a.usb), a.deep_every or 50
 
     t0 = time.monotonic()
@@ -546,7 +551,9 @@ def main() -> int:
             fails.append(Case(-1, "-", "-", [], problem="board reset during the run"))
         if delta != model:
             fails.append(Case(-1, "-", "-", [], problem="board parser counters differ from the model"))
-    md = report(cases, summary, a.target + (" (ASan+UBSan)" if a.sanitize else ""), a.seed, extra)
+    name = a.target + (f", {a.storage}" if a.target == "sim" else "") + \
+        (" (ASan+UBSan)" if a.sanitize else "")
+    md = report(cases, summary, name, a.seed, extra)
     md += f"\n\n**{'PASS' if not fails else f'FAIL: {len(fails)} problem(s)'}**"
     print(md)
     if a.out:

@@ -75,6 +75,34 @@ MUTANTS = [
      "now_ms > p->last_ms + FRAME_TIMEOUT_MS", "parser: timeout breaks at millis() wrap", None),
     ("frame.c", "p->st = FP_WAIT_SOF;\n        if (p->crc_rx", "p->st = FP_CRC_LO;\n        if (p->crc_rx",
      "parser: never returns to WAIT_SOF", None),
+    # nv_flash.c (RP2040 port): run against `pio test -e native_flash` (fake NOR flash with
+    # power cuts at every programmed byte and inside every erase).
+    ("nv_flash.c", "    ok = dc_ct_equal(got, src, n);", "    ok = 1;",
+     "flash: no read-back after program (worn page unnoticed)", None),
+    ("nv_flash.c", "    return dc_ct_equal(got + 12, exp + 12, NV_REC_TAG_LEN);", "    return 1;",
+     "flash: record MAC never checked (edit used in a flash dump)", None),
+    ("nv_flash.c", "seq > best_seq", "(seq < best_seq || best_seq == 0)",
+     "flash: oldest record used instead of newest", None),
+    ("nv_flash.c", "    hmac_sha256_update(&h, pg, 2);                 /* a record copied to another page fails */\n",
+     "", "flash: MAC not bound to the page", None),
+    ("nv_flash.c", "        if (best == 0xFFFF) return 0;",
+     "        if (best == 0xFFFF) { s->seq = 0; s->used = 0; s->boot = 0; s->page = 0; return 1; }",
+     "flash: empty log treated as used = 0 (erase = refill)", None),
+    ("nv_flash.c", "        if (!page_blank(s->ops, p)) continue;", "",
+     "flash: commit programs a page without checking it is blank", None),
+    ("nv_flash.c", "            s->ops->erase(s->ops->user, NVF_LOG_OFF + (uint32_t)sector_of(p) * NVF_SECTOR_SIZE);\n",
+     "", "flash: sector not erased when the log enters it", None),
+    ("nv_flash.c", "    for (step = 1; step < NVF_PAGES; step++) {", "    for (step = 1; step <= NVF_MAX_TRIES; step++) {",
+     "flash: commit gives up after 3 non-blank pages (3 cuts in a row brick it)", None),
+    ("nv_flash.c", "sector_of(p) == sector_of(s->page) || ", "",
+     "flash: no guard against erasing the newest record's sector",
+     "unreachable: NVF_MAX_ERASES (2) stops a commit long before it could lap the 8-sector log"),
+    ("nv_flash.c", "        ops->erase(ops->user, NVF_LOG_OFF + (uint32_t)i * NVF_SECTOR_SIZE);\n", "        (void)i;\n",
+     "flash: format does not erase the log (old records outrank the new one)", None),
+    ("nv_flash.c", "    if (ok) {                       /* only now is the new state real */", "    if (1) {",
+     "flash: RAM state updated even when the program failed", None),
+    ("nv_flash.c", "    ops->erase(ops->user, NVF_ID_OFF);\n", "",
+     "flash: identity programmed without erasing its sector", None),
 ]
 
 # M6: the same idea for the frame fuzzer (host/fuzz.py --sanitize, 2,000 corrupted messages):
@@ -140,7 +168,8 @@ def main() -> int:
                 bad += 1
                 continue
             path.write_text(orig.replace(old, new))
-            r = subprocess.run(["pio", "test", "-e", "native"], cwd=fw, capture_output=True, text=True)
+            env = "native_flash" if fname == "nv_flash.c" else "native"
+            r = subprocess.run(["pio", "test", "-e", env], cwd=fw, capture_output=True, text=True)
             path.write_text(orig)
             killed = r.returncode != 0
             if killed:

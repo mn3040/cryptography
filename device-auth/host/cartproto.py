@@ -41,6 +41,13 @@ ERR_NAMES = {E_BAD_LEN: "BAD_LEN", E_UNKNOWN: "UNKNOWN", E_NO_SESSION: "NO_SESSI
 NV_LABEL = b"CART-NV-v1"
 NV_RING_ADDR, NV_SLOTS, NV_SLOT_SIZE, NV_REC_LEN = 0x40, 8, 32, 28
 
+# Flash storage backend (nv.h, DC_NV_FLASH; the RP2040 cartridge): offsets inside the 36 KB
+# storage region. Identity sector at 0, then a log of 128 pages, one record per page.
+NVF_LABEL = b"CART-NVF-v1"
+NVF_PAGE, NVF_SECTOR, NVF_ID_OFF, NVF_LOG_OFF, NVF_LOG_SECTORS = 256, 4096, 0x0000, 0x1000, 8
+NVF_PAGES = NVF_LOG_SECTORS * NVF_SECTOR // NVF_PAGE          # 128
+NVF_SIZE = NVF_LOG_OFF + NVF_LOG_SECTORS * NVF_SECTOR          # 0x9000
+
 # DEVELOPMENT master secret. It is public (it is in git), so anything keyed from it is a toy.
 # A real printer keeps the master in a secure element and never exports it.
 DEV_MASTER = bytes.fromhex("6465762d6f6e6c792d6d61737465722d6b65792d646f2d6e6f742d73686970")
@@ -80,6 +87,12 @@ def nv_record(k_store: bytes, seq: int, used: int, boot: int) -> tuple[int, byte
     slot = seq % NV_SLOTS
     body = struct.pack(">III", seq, used, boot)
     return slot, body + _h(k_store, NV_LABEL, bytes([slot]), body)[:16]
+
+
+def nvf_record(k_store: bytes, page: int, seq: int, used: int, boot: int) -> bytes:
+    """The 28 record bytes nv_flash.c writes at the start of log page `page`."""
+    body = struct.pack(">III", seq, used, boot)
+    return body + _h(k_store, NVF_LABEL, page.to_bytes(2, "big"), body)[:16]
 
 
 def tag(key: bytes, direction: int, *fields: bytes) -> bytes:

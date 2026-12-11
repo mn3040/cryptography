@@ -35,14 +35,18 @@ test names below are the ones in the repository.
 | L5 | Attack suite, simulated cartridge | RQ9 | PC, CI | Every baseline attack BROKEN, every design attack BLOCKED/DETECTED | `python host/attacks.py` |
 | L6 | Frame fuzzer, simulated: 2,000 cases, 15 mutators, seed 1 | RQ2, 4, 5, 10 | PC, CI | See §3 | `python host/fuzz.py --sanitize` |
 | L7 | Stress, simulated: 1,000 jobs, audit every 100 | RQ4–6, 11 | PC, CI | See §3 | `python host/stress.py` |
-| L8 | Mutation testing: 38 planted bugs | Tests themselves | CI | Every mutant caught (killed) by L1 or L6 | `python scripts/mutation_test.py` |
+| L8 | Mutation testing: 50 planted bugs (12 in the flash backend, run against L1f) | Tests themselves | CI | Every mutant caught (killed) by L1 or L6 | `python scripts/mutation_test.py` |
 | H1 | Smoke test on the board: provision, ping, auth, print, `loop 100` | RQ3, 5, 12 | Bench | All jobs succeed, 0 timeouts | `printer.py` |
 | H2 | Attack suite on the board (baseline and design) | RQ9 | Bench | Same table as L5 | `attacks.py --target board` |
 | H3 | Frame fuzzer on the board | RQ2, 10, 11 | Bench | See §3, plus the debug-line checks | `fuzz.py --target board --usb …` |
 | H4 | Stress on the board | RQ4–6, 11 | Bench | See §3 | `stress.py --target board` |
 | H5 | Logic-analyzer captures (M7) | RQ2, 3, 12 | Bench | See §3 | `capture.py --uart …`, then `la_decode.py <export> --expect …` |
+| L1f | Unity on the host, flash backend of the RP2040 port (22 tests: nvflash 15, device_flash 7), power cuts at every programmed byte and inside every erase | RQ4–8 | PC, CI | All pass, no sanitizer report, no page programmed twice | `cd firmware && pio test -e native_flash` |
+| L3f | RP2040 firmware builds (design and baseline), Pico SDK | RQ12 | PC, CI | Both link with the storage region outside FLASH | `cmake --build firmware-rp2040/build` |
+| L4f–L7f | L4–L7 on the core built with `-DDC_NV_FLASH` | as L4–L7 | PC, CI | as L4–L7 | `--storage flash` on `attacks.py`, `fuzz.py`, `stress.py`; `host/tests/test_flash_store.py` |
+| P1–P4 | H1–H4 on the Raspberry Pi Pico (flash read and written with picotool in BOOTSEL) | as H1–H4 | Bench | as H1–H4 | `--target pico --uart … --usb …` |
 
-`scripts/test_all.sh` runs L1–L7. CI ([`device-auth.yml`](../../.github/workflows/device-auth.yml))
+`scripts/test_all.sh` runs L1–L7 and L1f–L7f (L3f when `PICO_SDK_PATH` is set). CI ([`device-auth.yml`](../../.github/workflows/device-auth.yml))
 runs it plus L8 on every push that touches `device-auth/`.
 
 ## 3. Pass criteria for the long-running tests

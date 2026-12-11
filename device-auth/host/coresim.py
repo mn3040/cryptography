@@ -7,6 +7,10 @@ attack suite (attacks.py), which needs both the real design and the insecure bas
     lib = load_core()                 # the shipped design
     bad = load_core(insecure=True)    # -DDC_INSECURE, the M5 baseline (cart.h)
     asan = load_core(sanitize=True)   # + AddressSanitizer/UBSan (needs use_sanitizer_runtime())
+    rp = load_core(flash=True)        # -DDC_NV_FLASH: the RP2040 build's flash storage backend
+
+A device built with flash=True runs on a fake NOR flash (Flash) instead of the fake EEPROM;
+both can lose power part way through any write.
 
 CFirmware adds the frame parser and main.cpp's receive loop on top of the device, so a byte
 stream (the fuzzer's corrupted frames) goes through exactly the code path the UART feeds.
@@ -30,8 +34,11 @@ COMMIT = ctypes.CFUNCTYPE(ctypes.c_uint8, ctypes.c_void_p, ctypes.c_uint32)
 EE_READ = ctypes.CFUNCTYPE(ctypes.c_uint8, ctypes.c_void_p, ctypes.c_uint16)
 EE_WRITE = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint8)
 EE_SIZE = 1024
+FL_READ = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint16)
+FL_PROGRAM = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint16)
+FL_ERASE = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32)
 
-_loaded: dict[tuple[bool, bool], ctypes.CDLL] = {}
+_loaded: dict[tuple[bool, bool, bool], ctypes.CDLL] = {}
 SANITIZE_FLAGS = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                   "-fno-omit-frame-pointer", "-g"]
 
@@ -42,6 +49,12 @@ class NoCompiler(RuntimeError):
 
 class NvOps(ctypes.Structure):
     _fields_ = [("read", EE_READ), ("write", EE_WRITE), ("user", ctypes.c_void_p)]
+
+
+class FlashOps(ctypes.Structure):
+    """nv.h's nv_ops when built with DC_NV_FLASH."""
+    _fields_ = [("read", FL_READ), ("program", FL_PROGRAM), ("erase", FL_ERASE),
+                ("user", ctypes.c_void_p)]
 
 
 def use_sanitizer_runtime() -> None:
@@ -61,18 +74,21 @@ def use_sanitizer_runtime() -> None:
     os.execve(sys.executable, [sys.executable, *sys.argv], env)
 
 
-def load_core(insecure: bool = False, sanitize: bool = False) -> ctypes.CDLL:
-    """Compile the C core as a shared library (once per flavour) and declare its signatures."""
-    if (insecure, sanitize) in _loaded:
-        return _loaded[(insecure, sanitize)]
+def load_core(insecure: bool = False, sanitize: bool = False, flash: bool = False) -> ctypes.CDLL:
+    """Compile the C core as a shared library (once per flavour) and declare its signatures.
+    flash: the RP2040 build's storage backend (nv_flash.c) instead of EEPROM (nv.c)."""
+    if (insecure, sanitize, flash) in _loaded:
+        return _loaded[(insecure, sanitize, flash)]
     BUILD.mkdir(exist_ok=True)
     cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
     if cc is None:
         raise NoCompiler("no C compiler on PATH (on Windows: install MSYS2/MinGW gcc or use WSL)")
-    name = "devcore" + ("_insecure" if insecure else "") + ("_asan" if sanitize else "")
+    name = "devcore" + ("_insecure" if insecure else "") + ("_asan" if sanitize else "") + \
+        ("_flash" if flash else "")
     so = BUILD / (f"{name}.dll" if sys.platform == "win32" else f"lib{name}.so")
     srcs = sorted(str(p) for p in CORE.glob("*.c"))
-    flags = (["-DDC_INSECURE"] if insecure else []) + (SANITIZE_FLAGS if sanitize else [])
+    flags = (["-DDC_INSECURE"] if insecure else []) + (SANITIZE_FLAGS if sanitize else []) + \
+        (["-DDC_NV_FLASH"] if flash else [])
     pic = [] if sys.platform == "win32" else ["-fPIC"]   # not a thing for Windows DLLs
     subprocess.run([cc, "-shared", *pic, "-O2", "-Wall", *flags, "-o", str(so), *srcs], check=True)
     lib = ctypes.CDLL(str(so))
@@ -87,7 +103,9 @@ def load_core(insecure: bool = False, sanitize: bool = False) -> ctypes.CDLL:
     lib.cart_handle.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_char_p,
                                 ctypes.c_uint8, ctypes.POINTER(ctypes.c_uint8), ctypes.c_char_p]
     lib.dev_size.restype = ctypes.c_size_t
-    lib.dev_boot.argtypes = [ctypes.c_void_p, ctypes.POINTER(NvOps), ctypes.c_uint8]
+    lib.flash = flash
+    lib.dev_boot.argtypes = [ctypes.c_void_p, ctypes.POINTER(FlashOps if flash else NvOps),
+                             ctypes.c_uint8]
     lib.dev_handle.restype = ctypes.c_uint8
     lib.dev_handle.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_void_p,
                                ctypes.c_uint8, ctypes.POINTER(ctypes.c_uint8), ctypes.c_void_p]
@@ -100,7 +118,7 @@ def load_core(insecure: bool = False, sanitize: bool = False) -> ctypes.CDLL:
     lib.fp_feed.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint32]
     lib.fp_poll.restype = ctypes.c_uint8
     lib.fp_poll.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-    _loaded[(insecure, sanitize)] = lib
+    _loaded[(insecure, sanitize, flash)] = lib
     return lib
 
 
@@ -171,14 +189,81 @@ class Eeprom:
         self.ops = NvOps(EE_READ(rd), EE_WRITE(wr), None)   # struct keeps the trampolines
 
 
-class CDevice:
-    """The whole cartridge (device.c) on top of an Eeprom. boot() = power-on reset."""
+class Flash:
+    """The RP2040 storage region (cartproto.NVF_SIZE bytes of NOR flash, erased = 0xFF) as
+    nv_flash.c sees it: program ANDs bytes into one page, erase sets a 4 KB sector to 0xFF.
 
-    def __init__(self, lib, ee: Eeprom | None = None, c_heap: bool = False):
+    Power fails after `budget` units of work (one per programmed byte, one per erase). With
+    `torn` set, the byte being programmed at the cut becomes old AND torn, and an erase cut
+    short leaves the sector half erased (some bytes 0xFF, the rest old OR torn); with torn
+    None the interrupted operation leaves no trace. Programming a page that is not all 0xFF
+    is recorded in `violations`: nv_flash.c promises never to do it."""
+
+    def __init__(self):
+        self.mem = bytearray(b"\xff" * cp.NVF_SIZE)
+        self.budget = None
+        self.torn = None
+        self.writes = 0
+        self.erases = 0
+        self.violations: list[str] = []
+
+        def cut() -> bool:              # True: power fails during this unit
+            self.writes += 1
+            if self.budget is None:
+                return False
+            if self.budget == 0:
+                return True
+            self.budget -= 1
+            return self.budget == 0
+
+        def rd(_u, off, dst, n):
+            ctypes.memmove(dst, bytes(self.mem[off:off + n]), n)
+
+        def prog(_u, off, src, n):
+            if off % cp.NVF_PAGE or n > cp.NVF_PAGE or off + n > cp.NVF_SIZE:
+                self.violations.append(f"bad program {off:#x}+{n}")
+                return
+            if self.budget != 0 and self.mem[off:off + cp.NVF_PAGE] != b"\xff" * cp.NVF_PAGE:
+                self.violations.append(f"programmed page {off:#x} that was not erased")
+            data = ctypes.string_at(src, n)
+            for i in range(n):
+                if self.budget == 0:
+                    return
+                if cut():
+                    if self.torn is not None:
+                        self.mem[off + i] &= self.torn
+                    return
+                self.mem[off + i] &= data[i]
+
+        def erase(_u, off):
+            if off % cp.NVF_SECTOR or off + cp.NVF_SECTOR > cp.NVF_SIZE:
+                self.violations.append(f"bad erase {off:#x}")
+                return
+            if self.budget == 0:
+                return
+            self.erases += 1
+            if cut():
+                if self.torn is not None:
+                    for i in range(cp.NVF_SECTOR):
+                        if (i * 7 + self.torn) & 4:
+                            self.mem[off + i] = 0xFF
+                        else:
+                            self.mem[off + i] |= self.torn
+                return
+            self.mem[off:off + cp.NVF_SECTOR] = b"\xff" * cp.NVF_SECTOR
+
+        self.ops = FlashOps(FL_READ(rd), FL_PROGRAM(prog), FL_ERASE(erase), None)
+
+
+class CDevice:
+    """The whole cartridge (device.c) on top of an Eeprom (or a Flash, for a core built with
+    flash=True). boot() = power-on reset. `ee` is the storage either way."""
+
+    def __init__(self, lib, ee: Eeprom | Flash | None = None, c_heap: bool = False):
         """c_heap: put the device context on the C heap (malloc) instead of in Python's
         memory, so AddressSanitizer guards its edges (CFirmware, fuzz.py --sanitize)."""
         self.lib = lib
-        self.ee = ee or Eeprom()
+        self.ee = ee or (Flash() if getattr(lib, "flash", False) else Eeprom())
         self.ctx = c_alloc(lib.dev_size()) if c_heap else ctypes.create_string_buffer(lib.dev_size())
         self.boot()
 

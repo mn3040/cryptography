@@ -21,11 +21,13 @@ EXPECTED = {
 }
 
 
-@pytest.fixture(scope="module")
-def results(lib, insecure_lib):
+@pytest.fixture(scope="module", params=["eeprom", "flash"])
+def results(request, lib, insecure_lib):
+    """Run for both storage backends: the ATmega32u4's EEPROM and the RP2040's flash. The
+    matrix must not depend on where the counter lives."""
     out = {}
     for prof in (atk.BASELINE, atk.SECURE):
-        for r in atk.run(atk.SimTarget(prof)):
+        for r in atk.run(atk.SimTarget(prof, request.param)):
             out[(r.attack, r.profile)] = r
     return out
 

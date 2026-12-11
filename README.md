@@ -68,8 +68,10 @@ single-use request.
 - **Visible on the bench:** the LED ring is a live ink gauge, and it flashes red with a buzz
   when it rejects a request
 
-**Status:** milestones M1–M7 complete and verified on the board. Next: an RP2040 cartridge
-with a hardware monotonic counter, so rollback is blocked rather than only detected.
+**Status:** milestones M1–M7 complete and verified on the board. In progress (M8): the same
+C core on an RP2040 (Pico SDK) with a power-loss-safe flash storage backend, already
+power-cut tested in CI; then a hardware monotonic counter, so rollback is blocked rather than
+only detected.
 
 Wiring, protocol details and every command: **[`device-auth/README.md`](device-auth/README.md)**.
 A one-page summary is in [`device-auth/docs/portfolio/index.html`](device-auth/docs/portfolio/index.html).
