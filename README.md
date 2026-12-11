@@ -20,6 +20,8 @@ cryptography/
 │   ├── firmware/                  C firmware, crypto library and Unity tests (PlatformIO)
 │   ├── host/                      Python "printer", attack suite, fuzzer, stress test, pytest
 │   ├── scripts/                   test_all.sh (every hardware-free test) and mutation testing
+│   ├── docs/                      Protocol spec, STRIDE threat model, test plan, one-page summary
+│   ├── TEST_REPORT.md             Results of every test level, in simulation and on the board
 │   └── LEARNING_LOG.md            Design decisions and what each one taught
 ├── notebooks/                   SageMath notebooks, numbered in reading order
 │   ├── 01_number_theory_and_rsa.ipynb
@@ -59,10 +61,18 @@ single-use request.
 - **Tested at every level:** Unity under ASan/UBSan and in a cycle-accurate AVR simulator,
   power cuts at every byte of every EEPROM write, a 2,000-message frame fuzzer, a 1,000-job
   stress test, mutation testing, and an independent Python implementation
+- **Checked on the wire:** logic-analyzer captures of every message type, decoded from the raw
+  signal and checked byte for byte against the [protocol spec](device-auth/docs/PROTOCOL.md);
+  a [STRIDE threat model](device-auth/docs/THREAT_MODEL.md) and [test report](device-auth/TEST_REPORT.md)
+  record what each defence stops and what it cannot
 - **Visible on the bench:** the LED ring is a live ink gauge, and it flashes red with a buzz
   when it rejects a request
 
+**Status:** milestones M1–M7 complete and verified on the board. Next: an RP2040 cartridge
+with a hardware monotonic counter, so rollback is blocked rather than only detected.
+
 Wiring, protocol details and every command: **[`device-auth/README.md`](device-auth/README.md)**.
+A one-page summary is in [`device-auth/docs/portfolio/index.html`](device-auth/docs/portfolio/index.html).
 
 ## Notebooks: the mathematics
 
